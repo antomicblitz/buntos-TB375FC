@@ -1,7 +1,8 @@
-# buntOS 설계 결정 자료 v0.3.13
+# buntOS 설계 결정 자료 v0.3.14
 
 - 작성일: 2026-10-27
 - 변경 이력
+  - v0.3.14 (2026-11-26): 얼굴 인식 잠금 해제 제안(ADR-016)을 더했다. fprintd 꼴의 얼굴 확인 서비스와 얇은 PAM 모듈로 Howdy의 엔진을 쓰고 화면은 buntOS가 그리는 안, Howdy를 PAM에 바로 넣지 않는 까닭, 맥의 생체 인증 규칙, 시제품에서 잴 것과 사람이 정할 것을 적었다
   - v0.3.13 (2026-11-05): apt 보호 결정(ADR-015)을 더했다. 자체 컴포넌트가 쓰는 라이브러리를 꾸러미 의존성으로 잡아 apt가 지우지 못하게 하고, 데스크톱 이미지는 커널을 고정하지 않는다
   - v0.3.12 (2026-11-04): ADR-011에 EL2 판정과 사람의 결정을 적었다. TB375FC는 EL1로 시작해 KVM을 쓸 수 없지만, 일반 개발 환경에는 충분해 기기를 바꾸지 않고 그대로 진행한다
   - v0.3.11 (2026-11-03): 앱 설치 결정(ADR-014)을 더했다. 설치 파일은 자체 앱 패키지 매니저(bunt-packages)가, 앱 찾기는 GNOME Software와 Flathub가 맡는다
@@ -55,6 +56,7 @@
 | ADR-001 | 시스템 앱 툴킷 GTK4 vs Qt6 | GTK4(libadwaita 미사용). 도전자는 Qt6 QML | Phase 1 |
 | ADR-003 | FEX-Emu vs box64 | box64(Debian 패키지 존재). FEX와 벤치마크 비교 | Phase 5 |
 | ADR-005 | UI 폰트 | Pretendard(UI) + Noto CJK(폴백·고정폭). 둘 다 OFL이라 공개 배포에 문제없음. 지금 정해도 비용이 거의 없음 | Phase 4 (조기 결정 가능) |
+| ADR-016 | 얼굴 인식 잠금 해제 | fprintd 꼴의 얼굴 확인 서비스(root, D-Bus)와 얇은 PAM 모듈, 처음 엔진은 Howdy의 dlib 비교. 화면(잠금 화면, 설정)은 buntOS가 그린다. 첫 로그인과 재시동 뒤에는 암호 | 적외선 카메라가 있는 기기에서 시제품 뒤, 사람이 정한다 |
 
 ### 0.3 공개 전 필수 작업
 
@@ -536,6 +538,91 @@ v0.3.9: ADR-013으로 이 결정은 태블릿 라인(포크 `buntos-TB375FC`)의
 
 > 결정 기록: ☐ A  ☐ B / 고정폭:
 
+### ADR-016. 얼굴 인식 잠금 해제: 얼굴 확인 서비스 + buntOS 화면 (제안)
+
+**요청과 범위**
+- 사람의 물음과 요청(2026-11-26): 맥에서 카메라로 얼굴을 알아보고 잠금을 푸는 프로젝트들을 본 뒤, Linux의 Howdy 화면을 맥의 Face ID처럼 고칠 수 있는지 묻고 설계안을 쓰라고 했다.
+- 범위: 잠금 화면 풀기, 터미널의 sudo, 관리자 인증 창(polkit, 사람이 정한다). 켠 뒤나 로그아웃한 뒤의 첫 로그인, 키링, 디스크 암호는 범위 밖이다. 그때는 암호를 받는다.
+
+**사실관계: Howdy**
+- **[확인 S47]** Howdy(boltgolt/howdy, MIT, 3.0.2가 2026-11-17)는 PAM 모듈(C++), 얼굴 비교 스크립트(`compare.py`, Python과 dlib), 카메라 읽기(V4L2, ffmpeg, OpenCV), 덧확인(rubberstamps: 키 누르기, 끄덕이기), `howdy-gtk`(GTK3 Glade 설정 앱과 인증 중 상태 창)로 되어 있다. README는 적외선 발광기가 있는 카메라(Windows Hello형)를 전제한다. 또 암호만큼 안전하지 않아 닮은 사람이나 잘 뽑은 사진에 속을 수 있으니 유일한 인증 수단으로 쓰지 말라고 적는다.
+- **[확인 S47]** 상태 창(`howdy-gtk/src/authsticky.py`)은 화면 위쪽에 자리를 잡으려고 `GDK_BACKEND=x11,*`로 X11을 먼저 고른다(주석: Wayland는 창이 스스로 자리를 정하게 두지 않는다). XWayland가 없는 buntOS([앱 개발 안내](../dev/app-development.md))에서는 Wayland로 넘어가 자리를 잡지 못한 보통 창으로 뜬다. `compare.py`는 `howdy-gtk --start-auth-ui`가 없으면 그냥 넘어간다.
+- **[확인 S47]** PAM 모듈이 대화로 보내는 것:
+  - 시작 알림 "Attempting facial authentication"(`PAM_TEXT_INFO`)은 `detection_notice`가 켜졌을 때만 간다. 코드의 기본값은 켜짐이지만 함께 나오는 `config.ini`는 끈다
+  - 성공은 "Identified face as {사용자}"(`PAM_TEXT_INFO`), 실패는 "Failure, timeout reached", "Face detection image too dark", "Unknown error: N"(`PAM_ERROR_MSG`)이다. 얼굴 모델이 없을 때, 중단될 때, 카메라 장치가 맞지 않을 때, 시그널로 끝날 때는 시스템 기록에만 남기고 아무 문장도 보내지 않는다
+  - 문장은 gettext로 번역할 수 있게 표시돼 있지만 3.0.2에는 번역이 없다(`pam/po/LINGUAS`가 비어 있다)
+  - 설정 파일의 기본값은 제한 시간 4초, 어두운 프레임 문턱 60, 확신 3.5다. 실패하거나 성공한 얼굴을 사진으로 남기는 `snapshots`는 기본이 꺼져 있다
+- **[확인 S47]** 얼굴과 암호를 함께 받는 `workaround`: 이 모듈이 암호도 묻는 것은 `workaround`가 off가 아닐 때뿐이다. off면 얼굴을 먼저 보고, 실패하면 다음 PAM 모듈(암호)로 넘어간다. input은 암호 물음을 함께 띄우고 얼굴이 맞으면 `/dev/uinput`으로 Enter를 보낸다. native는 PAM 수준에서 물음을 끊는데, 설정 파일은 불안정할 수 있다고 적고 코드는 스레드를 강제로 취소한다. 설정이 없을 때 코드의 기본값은 input, 설정 파일의 값은 off다.
+- **[확인 S47]** PAM 모듈은 PAM을 부른 프로세스 안에서 `setlocale(LC_ALL, "")`를 부르고, `compare.py`를 `posix_spawnp`로 그 프로세스의 사용자로 띄운다(인자는 `python compare.py <사용자>`, 환경 변수는 상태 창과 로캘에 필요한 것만). 사용자로 도는 Python은 사용자의 site-packages를 읽는다.
+- **[확인 S47]** 얼굴 모델은 `/etc/howdy/models/<사용자>.dat`(JSON, dlib 128차원 인코딩 목록)이고 `howdy add`가 쓴다. `howdy` 명령은 root로만 돈다.
+- **[확인 S47]** Howdy의 Debian 꾸러미는 PAM 설정 파일을 넣고(`install_pam_config=true`, `Default: yes`, `Auth-Type: Primary`), 설치 뒤 `pam-auth-update --package`를 부른다. 그러면 `pam_howdy`가 `common-auth`에 들어가 로그인 화면과 잠금 화면의 암호 길에도 끼어든다.
+- **[확인 S48]** Howdy가 쓰는 dlib 모델 셋(얼굴 찾기 MMOD, 5점 랜드마크, ResNet 인코더)은 dlib-models 저장소(CC0-1.0)에 있다. 인코더는 FaceScrub·VGG 등에서 모은 약 300만 장으로 학습됐다.
+- **[확인 S54]** Debian: forky와 sid의 dlib은 20.0+dfsg-2다. 어느 판에도 `howdy`와 `python3-dlib` 꾸러미가 없다. `libdlib-data`(trixie 19.24.6)에는 68점 랜드마크 모델 하나만 있고 Howdy의 세 모델은 없다. `python3-opencv`와 `python3-numpy`는 있다.
+- **[확인 S49]** OpenCV Zoo의 얼굴 찾기 모델 YuNet은 MIT, 얼굴 인식 모델 SFace는 Apache-2.0이다.
+
+**사실관계: 인증의 길**
+- **[확인 S53·S54]** forky의 polkit은 128이다. 루트로 도는 소켓 활성화 도우미(`polkit-agent-helper@.service`)는 `PrivateDevices=yes`, `DevicePolicy=closed`, `ProtectHome=yes`, `MemoryDenyWriteExecute=yes`로 갇혀 있어 카메라 장치를 볼 수 없다. 도우미는 PAM 서비스 `polkit-1`만 쓰고, 어떤 동작을 허락하는 중인지 PAM 쪽에 알리지 않는다. buntOS의 관리자 인증 창은 이 소켓 도우미를 먼저 쓴다(`shell/src/polkit_agent.rs`).
+- **[확인 S55]** fprintd(지문, forky에 1.94.5)는 같은 일을 root로 도는 D-Bus 서비스로 푼다. 장치와 등록 정보는 서비스가 쥐고, PAM 모듈(`pam_fprintd`)은 시스템 버스로 서비스에 확인을 맡긴다.
+- **[확인]** buntOS의 인증 화면(이 저장소):
+  - 로그인 화면은 greetd를 거쳐 PAM 메시지를 받고 정보·오류 문장을 메모로 모은다(`greeter/src/greetd.rs`)
+  - 잠금 화면은 사용자로 돌며, 암호를 입력한 뒤에야 PAM 서비스 `bunt-lock`(`common-auth`)을 부른다. PAM은 화면 프로세스의 일꾼 스레드에서 돌고, 정보·오류 문장은 버린다(`greeter/src/lock/pam.rs`)
+  - 관리자 인증 창은 polkit 도우미가 내는 줄(물음, 정보, 오류, 성공, 실패)을 받는다
+- **[확인 S50·S51]** Apple은 생체 인증이 암호를 대신하지 않는다고 적는다.
+  - 암호를 받는 때: 켜거나 재시동한 뒤, 로그아웃한 뒤(맥), 48시간 넘게 풀지 않았을 때, 암호를 156시간 쓰지 않았고 생체로 4시간 풀지 않았을 때, 원격 잠금 뒤, 다섯 번 실패한 뒤
+  - 늘 암호인 일: 소프트웨어 업데이트, 기기 지우기, 암호 설정, 구성 프로필, 맥의 개인정보 보호 및 보안 패널, FileVault가 켜진 맥의 사용자 및 그룹 패널
+  - 맥은 암호로 한 번 로그인해야 Touch ID로 잠금 해제·로그인·사용자 전환을 쓸 수 있고, 잠자기에서 깰 때마다 생체 확인이나 암호를 받는다
+- **[확인 S52]** 맥의 카메라 얼굴 잠금 해제 앱(Glance, FaceMac)은 로그인 창에 끼어들 공식 통로가 없어 저장해 둔 로그인 암호를 손쉬운 사용 권한으로 대신 입력하고, 둘 다 편의 기능이라고 밝힌다(Glance는 깊이 센서가 없는 것을 까닭으로 든다). Linux에서는 PAM이 공식 통로라 이 우회가 필요 없다.
+- **[확인]** TB375FC는 카메라가 포팅 범위 밖이다(포크 `docs/tb375fc/DESIGN.md` 5절). 시험은 적외선 카메라가 있는 PC로 해야 한다.
+
+**선택지**
+
+| 선택지 | 좋은 점 | 나쁜 점 | 판단 |
+|---|---|---|---|
+| A. Howdy의 PAM 모듈을 각 PAM 서비스에 넣고 화면만 buntOS가 그린다 | 가장 빨리 돈다 | 관리자 인증 창의 도우미는 카메라를 못 본다. 모듈이 상태를 지키지 않아 Apple식 제한(재시동, 48시간, 다섯 번)과 등록 보호를 걸 곳이 없다. 사용자로 도는 잠금 화면 안에서 Python이 사용자 site-packages를 읽어 결과를 꾸밀 수 있다. 암호가 먼저 맞아도 카메라가 남고, `setlocale`이 화면 프로세스의 다른 스레드와 부딪힌다 | 제외 |
+| B. Howdy를 그대로(howdy-gtk와 Debian 꾸러미 포함) 넣는다 | 일이 가장 적다 | A의 문제에 더해 상태 창이 자리를 못 잡고, 꾸러미가 `common-auth`에 넣는다 | 제외 |
+| C. fprintd 꼴의 얼굴 확인 서비스(root, D-Bus)와 얇은 PAM 모듈. 처음 엔진은 Howdy의 dlib 비교를 서비스 안에서 돌린다 | 카메라, 모델, 제한, 등록 보호를 한 곳에서 지킨다. 엔진을 끊을 수 있고 사용자 환경을 타지 않는다. 상태를 신호로 낸다. 관리자 창의 도우미도 장치 없이 D-Bus로 붙는다 **[추정]** | 서비스와 PAM 모듈을 만들어야 한다 | **제안** |
+| D. C의 엔진을 자체 엔진(Rust, YuNet·SFace ONNX)으로 | Python·dlib이 없다 | 살아 있는 얼굴인지 가리는 판정과 보안 검토를 모두 우리가 해야 한다 | C의 시제품 뒤 다시 본다 |
+| E. 만들지 않는다 | 공격 면이 늘지 않는다 | 맥의 Touch ID처럼 빨리 푸는 길이 없다 | — |
+
+**제안 (2026-11-26, 사람의 결정과 시제품 측정 전)**
+- 이름과 그림: "Face ID"(Apple 상표)라는 이름과 Apple의 기호·애니메이션은 쓰지 않는다. 이름은 "얼굴 인식"(가칭)이고 기호는 따로 그린다. 흐름(살피는 동안 움직이는 기호 → 체크 → 실패하면 흔들기)만 맥과 같게 한다.
+- 얼굴 확인 서비스(가칭 `buntos-faced`, root, 시스템 D-Bus):
+  - 카메라를 열고 엔진을 자기 자식 프로세스로 띄운다(`python -I`, 끊을 수 있다). 모델은 root만 읽고 쓴다
+  - 규칙을 지킨다. 부팅 뒤 암호로 한 번 풀기 전, 마지막 암호에서 48시간 뒤, 다섯 번 실패한 뒤에는 암호를 받을 때까지 얼굴을 거절한다. 얼굴 사진은 남기지 않는다
+  - 상태를 신호로 낸다: 살피는 중, 얼굴이 없음, 너무 어두움, 성공, 실패
+  - 등록은 서비스가 암호를 직접 확인(암호만 받는 PAM 서비스)한 뒤에만 받는다. polkit을 거치지 않아 얼굴로 새 얼굴을 등록할 수 없다
+- PAM 모듈(가칭 `pam_buntos_face`): 서비스에 확인을 맡긴다(`pam_fprintd`와 같은 꼴). 암호 길이 성공했을 때 서비스에 알리는 자리도 둔다(규칙의 시계를 되돌린다). Howdy의 PAM 모듈, PAM 설정 파일, `pam-auth-update` 등록은 쓰지 않는다.
+- 잠금 화면: 깨우면 작은 도우미 프로세스가 PAM 서비스 `bunt-lock-face`(`auth required pam_buntos_face.so` 한 줄)를 돌린다. 화면은 서비스의 신호로 기호를 움직이고, 암호 칸은 그동안에도 쓴다(`bunt-lock`). 암호가 먼저 맞으면 도우미를 끝내고 서비스에 취소를 보내 카메라를 끈다.
+- sudo: `sudo` PAM 서비스에서 이 모듈을 암호 앞에 둔다. 터미널에는 모듈의 문장이 나온다.
+- 관리자 인증 창: `polkit-1`에 같은 모듈을 앞에 두면 모든 관리자 동작에 얼굴이 쓰인다. 쓸지 사람이 정하고, 쓴다면 소켓 도우미의 샌드박스 안에서 서비스에 붙는지 시제품에서 확인한다.
+- 첫 로그인: 암호만 받는다(로그인 키링도 그때 열린다).
+- 설정: 시스템 설정에 "얼굴 인식과 암호" 페이지(등록, 지우기, 시험, 쓰는 곳 켜고 끄기)를 둔다. `howdy-gtk`는 넣지 않는다.
+- 카메라: 기본은 꺼져 있다. 적외선 카메라에서만 켤지, 일반 카메라를 경고 뒤 허용할지는 사람이 정한다.
+- 꾸러미: dlib 파이썬 바인딩은 foot처럼 이미지 빌드 때 만든다. Howdy의 세 모델은 Debian에 없어 dlib-models(CC0)에서 받아 넣는다. 이미지가 커지는 만큼은 시제품에서 잰다.
+
+**시제품에서 잴 것**
+- 기기: 적외선 카메라가 있는 노트북(어느 기기로 할지 사람에게 묻는다)
+- 깨운 뒤 풀리기까지 시간, 본인을 거부하는 비율, 사진과 화면 속 영상에 속는지, 서비스와 엔진의 메모리, 카메라가 켜져 있는 시간
+- 관리자 인증 창의 도우미가 샌드박스 안에서 시스템 버스로 서비스에 붙는지
+
+**단계**
+1. 시험 기기에서 Howdy 엔진만 명령으로 돌려(`howdy add`, `howdy test`) 정확도, 속도, 속는지를 잰다
+2. 얼굴 확인 서비스와 PAM 모듈, 잠금 화면
+3. sudo와 관리자 인증 창
+4. 시스템 설정 페이지(등록)
+5. 엔진을 자체 엔진(D)으로 바꿀지 다시 본다
+
+**사람이 정할 것**
+1. 시제품을 만들지와 시험 기기
+2. 일반(적외선 없는) 카메라를 허용할지
+3. 이름("얼굴 인식")
+4. 관리자 인증 창에도 쓸지. 쓰면 모든 관리자 동작이 얼굴로 허락된다
+5. 첫 로그인에도 쓸지. 쓰면 로그인 키링이 열리지 않아 앱이 키링 암호를 다시 묻는다
+
+**권고: C로 시제품.** 화면, 서비스, PAM 구조는 엔진을 D로 바꿔도 그대로 쓴다.
+
+> 결정 기록: ☐ 시제품 ☐ 하지 않음 / 시험 기기: / 일반 카메라: ☐ 허용 ☐ 적외선만 / 이름: / 관리자 인증: ☐ 얼굴도 ☐ 암호만 / 첫 로그인: ☐ 암호만 ☐ 얼굴도
+
 ---
 
 ## 5. v0.2에서 결정·폐기된 항목
@@ -644,4 +731,13 @@ v0.3.9: ADR-013으로 이 결정은 태블릿 라인(포크 `buntos-TB375FC`)의
 - S44. GNOME Software README (2026-11-02 조회): https://gitlab.gnome.org/GNOME/gnome-software/-/blob/main/README.md
 - S45. Bazaar README (2026-11-02 조회): https://gitlab.gnome.org/World/bazaar/-/blob/main/README.md
 - S46. Flathub의 Debian 설치 안내 (2026-11-02 조회): https://flathub.org/setup/Debian
+- S47. Howdy 저장소: README, `howdy/src/config.ini`, `howdy/src/pam/main.cc`, `howdy/src/compare.py`, `howdy-gtk/src/authsticky.py` (3.0.2, 2026-11-26 조회): https://github.com/boltgolt/howdy
+- S48. dlib-models (CC0-1.0, 2026-11-26 조회): https://github.com/davisking/dlib-models
+- S49. OpenCV Zoo의 YuNet(MIT)과 SFace(Apache-2.0) (2026-11-26 조회): https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet , https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface
+- S50. Apple 플랫폼 보안, Optic ID·Face ID·Touch ID·암호 (2024-12-19판, 2026-11-26 조회): https://support.apple.com/guide/security/optic-face-touch-passcodes-passwords-sec9479035f1/web
+- S51. Apple Mac 사용 설명서, Touch ID 사용 (macOS 27, 2026-11-26 조회): https://support.apple.com/guide/mac-help/use-touch-id-mchl16fbf90a/mac
+- S52. 맥의 카메라 얼굴 잠금 해제 앱의 README (2026-11-26 조회): https://github.com/jonnyoo/glance , https://github.com/c1osed1/FaceMac
+- S53. polkit의 소켓 활성화 도우미 유닛 `data/polkit-agent-helper@.service.in` (2026-11-26 조회): https://github.com/polkit-org/polkit/blob/main/data/polkit-agent-helper%40.service.in
+- S54. Debian 꾸러미 판 (madison: dlib, libdlib-data, polkitd, fprintd, howdy, python3-dlib; 2026-11-26 조회): https://qa.debian.org/madison.php , trixie `libdlib-data` 파일 목록: https://packages.debian.org/trixie/all/libdlib-data/filelist
+- S55. fprintd README와 `pam/pam_fprintd.c` (2026-11-26 조회): https://gitlab.freedesktop.org/libfprint/fprintd
 - 미확인: XDA 비공식 언락 스레드(접근 차단): https://xdaforums.com/t/unofficial-unlocking-lenovo-xiaoxin-pad-pro-2025-tb375fc.4717695/
