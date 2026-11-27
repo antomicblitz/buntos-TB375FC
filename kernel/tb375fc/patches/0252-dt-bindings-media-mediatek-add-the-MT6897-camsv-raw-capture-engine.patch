@@ -1,0 +1,182 @@
+From: buntOS contributors
+Subject: [PATCH] dt-bindings: media: mediatek: add the MT6897 camsv raw capture engine
+
+camsv writes the frames that the MT6897 sensor interface routes to its
+cam-mux to memory without processing them. Describe the engine with its four
+register blocks, three interrupts, clocks, power domains and IOMMU ports, the
+camera system controller that holds its reset, and the video coprocessor that
+has to run while its power domains are on.
+
+Besides CAM_MAIN, the binding lists CAM_VCORE, which holds the SMI sub-common
+the image DMA goes through. With two domains the driver attaches them itself,
+which it has to do so that the coprocessor runs before they power up.
+---
+diff --git a/Documentation/devicetree/bindings/media/mediatek,mt6897-camsv.yaml b/Documentation/devicetree/bindings/media/mediatek,mt6897-camsv.yaml
+new file mode 100644
+index 000000000..d08a2237f
+--- /dev/null
++++ b/Documentation/devicetree/bindings/media/mediatek,mt6897-camsv.yaml
+@@ -0,0 +1,163 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/media/mediatek,mt6897-camsv.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: MediaTek MT6897 camsv raw capture engine
++
++maintainers:
++  - buntOS contributors <buntos@localhost>
++
++description:
++  camsv writes the frames that the sensor interface routes to its cam-mux to
++  memory without processing them, through an SMI larb and an IOMMU. The
++  engine keeps the registers for the coming frame and a copy of them that is
++  in use, and its image DMA and command queue have register blocks of their
++  own.
++
++properties:
++  compatible:
++    const: mediatek,mt6897-camsv
++
++  reg:
++    items:
++      - description: central registers for the coming frame
++      - description: the copy of the central registers in use
++      - description: image DMA
++      - description: command queue
++
++  reg-names:
++    items:
++      - const: base
++      - const: inner
++      - const: dma
++      - const: cq
++
++  interrupts:
++    items:
++      - description: frame done
++      - description: error
++      - description: start of frame
++
++  interrupt-names:
++    items:
++      - const: done
++      - const: error
++      - const: sof
++
++  clocks:
++    items:
++      - description: camera system gate
++      - description: SMI larb gate
++      - description: camsv top gate
++      - description: first GALS bridge to the multimedia bus
++      - description: second GALS bridge to the multimedia bus
++      - description: GALS bridge to the system bus
++      - description: third GALS bridge to the multimedia bus
++      - description: gate of this camsv
++      - description: camera clock
++      - description: camera timing generator clock
++      - description: camera time marker clock
++
++  clock-names:
++    items:
++      - const: cam
++      - const: larb14
++      - const: camsv-top
++      - const: cam2mm0-gals
++      - const: cam2mm1-gals
++      - const: cam2sys-gals
++      - const: cam2mm2-gals
++      - const: camsv
++      - const: top-cam
++      - const: camtg
++      - const: camtm
++
++  power-domains:
++    items:
++      - description: CAM_VCORE, which holds the SMI sub-common the image DMA
++          goes through
++      - description: CAM_MAIN, which holds the engine and its larb
++
++  power-domain-names:
++    items:
++      - const: cam-vcore
++      - const: cam-main
++
++  iommus:
++    items:
++      - description: command queue reads
++      - description: image writes
++
++  mediatek,camsys:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      The camera system controller, which holds the reset of this engine.
++
++  mediatek,vcp:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description:
++      The video coprocessor (VCP). Once its firmware scales the multimedia
++      clocks, the camera block takes register writes only while that firmware
++      runs, so the coprocessor has to run while the power domains are on.
++
++  port:
++    $ref: /schemas/graph.yaml#/properties/port
++    description: Input from the cam-mux of the sensor interface
++
++required:
++  - compatible
++  - reg
++  - reg-names
++  - interrupts
++  - interrupt-names
++  - clocks
++  - clock-names
++  - power-domains
++  - power-domain-names
++  - iommus
++  - mediatek,camsys
++  - mediatek,vcp
++  - port
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/interrupt-controller/irq.h>
++
++    soc {
++        #address-cells = <2>;
++        #size-cells = <2>;
++
++        camsv@1a100000 {
++            compatible = "mediatek,mt6897-camsv";
++            reg = <0 0x1a100000 0 0x1000>, <0 0x1a108000 0 0x1000>,
++                  <0 0x1a110000 0 0x1000>, <0 0x1a120000 0 0x1000>;
++            reg-names = "base", "inner", "dma", "cq";
++            interrupts = <GIC_SPI 519 IRQ_TYPE_LEVEL_HIGH>,
++                         <GIC_SPI 520 IRQ_TYPE_LEVEL_HIGH>,
++                         <GIC_SPI 521 IRQ_TYPE_LEVEL_HIGH>;
++            interrupt-names = "done", "error", "sof";
++            clocks = <&camsys_main 4>, <&camsys_main 1>, <&camsys_main 11>,
++                     <&camsys_main 16>, <&camsys_main 17>, <&camsys_main 18>,
++                     <&camsys_main 19>, <&camsys_main 24>, <&topckgen 80>,
++                     <&vlpckgen 15>, <&topckgen 81>;
++            clock-names = "cam", "larb14", "camsv-top", "cam2mm0-gals",
++                          "cam2mm1-gals", "cam2sys-gals", "cam2mm2-gals",
++                          "camsv", "top-cam", "camtg", "camtm";
++            power-domains = <&scpsys 16>, <&scpsys 17>;
++            power-domain-names = "cam-vcore", "cam-main";
++            iommus = <&disp_iommu 448>, <&disp_iommu 449>;
++            mediatek,camsys = <&camsys_main>;
++            mediatek,vcp = <&vcp>;
++
++            port {
++                endpoint {
++                    remote-endpoint = <&seninf_out>;
++                };
++            };
++        };
++    };

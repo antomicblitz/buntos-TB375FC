@@ -4,9 +4,10 @@ Subject: [PATCH] media: mediatek: add a driver for the MT6897 sensor interface
 Add a V4L2 subdevice driver for the MIPI CSI-2 receiver of the MT6897. It
 supports CSI port 0 as one four-lane D-PHY port over both halves of the
 port, routed through seninf1, mux1 and cam-mux 0, with RAW8, RAW10 and
-RAW12 Bayer formats under 2.5 Gbit/s per lane. The driver creates the media
-device, binds the sensor through the fwnode graph, and powers the block and
-its two power domains only while it streams.
+RAW12 Bayer formats under 2.5 Gbit/s per lane. The driver registers a subdevice
+for the camera DMA driver to bind, binds the sensor through a notifier of its
+own on the fwnode graph, and powers the block and its two power domains only
+while it streams.
 
 Once the video decoder has started the clock scaling part of the VCP
 firmware (MMDVFS), the first register write into the CAM_MAIN power domain
@@ -27,9 +28,9 @@ default, which leaves the HS trail handling off, every packet from that
 sensor arrives with a CRC error. The termination trims come from the fuses
 when their checksum holds.
 
-No DMA engine takes the cam-mux output yet. For bring-up, debugfs has a
-stream file that starts and stops the sensor and the receiver, and a status
-file with the CSI-2 and mux counters.
+For bring-up, debugfs has a stream file that starts and stops the sensor and
+the receiver once the media graph is complete, and a status file with the
+CSI-2 and mux counters.
 ---
 diff --git a/drivers/media/platform/mediatek/Kconfig b/drivers/media/platform/mediatek/Kconfig
 index b05570e8b..8d72c634b 100644
@@ -84,10 +85,10 @@ index 000000000..2be77f65e
 +obj-$(CONFIG_VIDEO_MEDIATEK_MT6897_SENINF) += mt6897-seninf.o
 diff --git a/drivers/media/platform/mediatek/mt6897-seninf/mt6897-seninf.c b/drivers/media/platform/mediatek/mt6897-seninf/mt6897-seninf.c
 new file mode 100644
-index 000000000..bd212ae4a
+index 000000000..2bba8000d
 --- /dev/null
 +++ b/drivers/media/platform/mediatek/mt6897-seninf/mt6897-seninf.c
-@@ -0,0 +1,1391 @@
+@@ -0,0 +1,1359 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6897 sensor interface (seninf)
@@ -102,9 +103,11 @@ index 000000000..bd212ae4a
 + * sequence follows MediaTek's isp7sp seninf driver for CSI PHY 3.0
 + * (mtk_cam-seninf-hw_phy_3_0.c in the OnePlus MT6897 kernel modules).
 + *
-+ * Nothing takes the cam-mux output yet. For bring-up, debugfs has a "stream"
-+ * file that starts and stops the sensor and the receiver, and a "status" file
-+ * with the receiver counters.
++ * camsv1 takes the cam-mux output; its driver (mt6897-camsv) owns the media
++ * device and binds this subdevice, which binds the sensor in turn. For
++ * bring-up, debugfs has a "stream" file that starts and stops the sensor and
++ * the receiver once the graph is complete, and a "status" file with the
++ * receiver counters.
 + *
 + * Power: once the video decoder has started the clock scaling part of the VCP
 + * firmware (MMDVFS), the first register write into the CAM_MAIN power domain
@@ -135,12 +138,10 @@ index 000000000..bd212ae4a
 +#include <linux/soc/mediatek/mt6897-vcp.h>
 +#include <linux/units.h>
 +
-+#include <media/media-device.h>
 +#include <media/media-entity.h>
 +#include <media/mipi-csi2.h>
 +#include <media/v4l2-async.h>
 +#include <media/v4l2-common.h>
-+#include <media/v4l2-device.h>
 +#include <media/v4l2-fwnode.h>
 +#include <media/v4l2-mc.h>
 +#include <media/v4l2-subdev.h>
@@ -436,8 +437,6 @@ index 000000000..bd212ae4a
 +	u32 trims;		/* CSI0 termination trims from the fuses */
 +	bool have_trims;
 +
-+	struct media_device mdev;
-+	struct v4l2_device v4l2_dev;
 +	struct v4l2_subdev sd;
 +	struct media_pad pads[SENINF_NUM_PADS];
 +	struct v4l2_async_notifier notifier;
@@ -1064,17 +1063,8 @@ index 000000000..bd212ae4a
 +					       MEDIA_LNK_FL_IMMUTABLE);
 +}
 +
-+static int seninf_notify_complete(struct v4l2_async_notifier *notifier)
-+{
-+	struct mt6897_seninf *seninf =
-+		container_of(notifier, struct mt6897_seninf, notifier);
-+
-+	return v4l2_device_register_subdev_nodes(&seninf->v4l2_dev);
-+}
-+
 +static const struct v4l2_async_notifier_operations seninf_notify_ops = {
 +	.bound = seninf_notify_bound,
-+	.complete = seninf_notify_complete,
 +};
 +
 +static int seninf_parse_endpoint(struct mt6897_seninf *seninf)
@@ -1375,15 +1365,6 @@ index 000000000..bd212ae4a
 +	if (ret)
 +		return ret;
 +
-+	seninf->mdev.dev = dev;
-+	strscpy(seninf->mdev.model, "MediaTek MT6897 seninf",
-+		sizeof(seninf->mdev.model));
-+	media_device_init(&seninf->mdev);
-+	seninf->v4l2_dev.mdev = &seninf->mdev;
-+	ret = v4l2_device_register(dev, &seninf->v4l2_dev);
-+	if (ret)
-+		goto err_mdev;
-+
 +	v4l2_subdev_init(&seninf->sd, &seninf_subdev_ops);
 +	seninf->sd.internal_ops = &seninf_internal_ops;
 +	seninf->sd.owner = THIS_MODULE;
@@ -1398,19 +1379,13 @@ index 000000000..bd212ae4a
 +	ret = media_entity_pads_init(&seninf->sd.entity, SENINF_NUM_PADS,
 +				     seninf->pads);
 +	if (ret)
-+		goto err_v4l2;
++		return ret;
 +	ret = v4l2_subdev_init_finalize(&seninf->sd);
 +	if (ret)
 +		goto err_entity;
-+	ret = v4l2_device_register_subdev(&seninf->v4l2_dev, &seninf->sd);
-+	if (ret)
-+		goto err_subdev;
 +
-+	ret = media_device_register(&seninf->mdev);
-+	if (ret)
-+		goto err_unreg_subdev;
-+
-+	v4l2_async_nf_init(&seninf->notifier, &seninf->v4l2_dev);
++	/* The sensor through a notifier of this subdevice, which camsv binds */
++	v4l2_async_subdev_nf_init(&seninf->notifier, &seninf->sd);
 +	seninf->notifier.ops = &seninf_notify_ops;
 +	ret = seninf_parse_endpoint(seninf);
 +	if (ret)
@@ -1418,6 +1393,9 @@ index 000000000..bd212ae4a
 +	ret = v4l2_async_nf_register(&seninf->notifier);
 +	if (ret)
 +		goto err_nf;
++	ret = v4l2_async_register_subdev(&seninf->sd);
++	if (ret)
++		goto err_nf_unreg;
 +
 +	seninf->debugfs = debugfs_create_dir(dev_name(dev), NULL);
 +	debugfs_create_file("status", 0400, seninf->debugfs, seninf,
@@ -1429,19 +1407,13 @@ index 000000000..bd212ae4a
 +		 seninf->num_lanes, seninf->csi_rate);
 +	return 0;
 +
++err_nf_unreg:
++	v4l2_async_nf_unregister(&seninf->notifier);
 +err_nf:
 +	v4l2_async_nf_cleanup(&seninf->notifier);
-+	media_device_unregister(&seninf->mdev);
-+err_unreg_subdev:
-+	v4l2_device_unregister_subdev(&seninf->sd);
-+err_subdev:
 +	v4l2_subdev_cleanup(&seninf->sd);
 +err_entity:
 +	media_entity_cleanup(&seninf->sd.entity);
-+err_v4l2:
-+	v4l2_device_unregister(&seninf->v4l2_dev);
-+err_mdev:
-+	media_device_cleanup(&seninf->mdev);
 +	return ret;
 +}
 +
@@ -1450,14 +1422,11 @@ index 000000000..bd212ae4a
 +	struct mt6897_seninf *seninf = platform_get_drvdata(pdev);
 +
 +	debugfs_remove_recursive(seninf->debugfs);
++	v4l2_async_unregister_subdev(&seninf->sd);
 +	v4l2_async_nf_unregister(&seninf->notifier);
 +	v4l2_async_nf_cleanup(&seninf->notifier);
-+	media_device_unregister(&seninf->mdev);
-+	v4l2_device_unregister_subdev(&seninf->sd);
 +	v4l2_subdev_cleanup(&seninf->sd);
 +	media_entity_cleanup(&seninf->sd.entity);
-+	v4l2_device_unregister(&seninf->v4l2_dev);
-+	media_device_cleanup(&seninf->mdev);
 +}
 +
 +static const struct of_device_id seninf_of_match[] = {

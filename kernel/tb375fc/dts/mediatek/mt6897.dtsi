@@ -2158,6 +2158,51 @@
 				seninf_port0: port@0 {
 					reg = <0>;
 				};
+
+				seninf_port1: port@1 {
+					reg = <1>;
+				};
+			};
+		};
+
+		/*
+		 * Raw capture engine 1, on cam-mux 0 of the sensor interface. It
+		 * writes through larb14 and the display IOMMU. CAM_VCORE holds
+		 * the SMI sub-common on its way to memory.
+		 */
+		camsv1: camsv@1a100000 {
+			compatible = "mediatek,mt6897-camsv";
+			reg = <0 0x1a100000 0 0x1000>, <0 0x1a108000 0 0x1000>,
+			      <0 0x1a110000 0 0x1000>, <0 0x1a120000 0 0x1000>;
+			reg-names = "base", "inner", "dma", "cq";
+			interrupts = <GIC_SPI 519 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 520 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 521 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "done", "error", "sof";
+			clocks = <&camsys_main CLK_CAM_MAIN_CAM>,
+				 <&camsys_main CLK_CAM_MAIN_LARB14>,
+				 <&camsys_main CLK_CAM_MAIN_CAMSV_TOP>,
+				 <&camsys_main CLK_CAM_MAIN_CAM2MM0_GALS>,
+				 <&camsys_main CLK_CAM_MAIN_CAM2MM1_GALS>,
+				 <&camsys_main CLK_CAM_MAIN_CAM2SYS_GALS>,
+				 <&camsys_main CLK_CAM_MAIN_CAM2MM2_GALS>,
+				 <&camsys_main CLK_CAM_MAIN_CAMSV_A>,
+				 <&topckgen CLK_TOP_CAM>,
+				 <&vlpckgen CLK_VLP_CAMTG>,
+				 <&topckgen CLK_TOP_CAMTM>;
+			clock-names = "cam", "larb14", "camsv-top", "cam2mm0-gals",
+				      "cam2mm1-gals", "cam2sys-gals", "cam2mm2-gals",
+				      "camsv", "top-cam", "camtg", "camtm";
+			power-domains = <&scpsys MT6897_POWER_DOMAIN_CAM_VCORE>,
+					<&scpsys MT6897_POWER_DOMAIN_CAM_MAIN>;
+			power-domain-names = "cam-vcore", "cam-main";
+			iommus = <&disp_iommu MTK_M4U_ID(14, 0)>,
+				 <&disp_iommu MTK_M4U_ID(14, 1)>;
+			mediatek,camsys = <&camsys_main>;
+			mediatek,vcp = <&vcp>;
+			status = "disabled";
+
+			camsv1_port: port {
 			};
 		};
 

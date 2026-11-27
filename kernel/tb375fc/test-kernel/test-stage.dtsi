@@ -389,6 +389,23 @@
 	remote-endpoint = <&seninf_in0>;
 };
 
+// 앞 카메라 4단계. camsv1이 seninf의 cam-mux 0을 받아 메모리에 쓴다. 미디어 장치는 camsv 드라이버가 갖는다
+&camsv1 {
+	status = "okay";
+};
+
+&seninf_port1 {
+	seninf_out0: endpoint {
+		remote-endpoint = <&camsv1_in>;
+	};
+};
+
+&camsv1_port {
+	camsv1_in: endpoint {
+		remote-endpoint = <&seninf_out0>;
+	};
+};
+
 / {
 	// 앞 카메라 2단계의 시험 노드. 꺼 둔 채 부팅하고, 시험 모듈(.handoff의 camtest)이 손으로 올릴 때만 이 노드로 장치를 만든다
 	camera-power-test {

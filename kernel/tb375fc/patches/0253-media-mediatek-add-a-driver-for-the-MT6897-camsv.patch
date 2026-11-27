@@ -1,0 +1,1203 @@
+From: buntOS contributors
+Subject: [PATCH] media: mediatek: add a driver for the MT6897 camsv
+
+Add a V4L2 capture driver for camsv1 of the MT6897, the engine that writes
+the raw Bayer frames of cam-mux 0 to memory. The driver owns the media
+device: it binds the sensor interface through the fwnode graph, which binds
+the sensor in turn, and offers one video node for the four Bayer orders of
+MIPI CSI-2 packed RAW10.
+
+The engine loads the registers for the coming frame at each start of frame
+and writes a frame only while its frame buffer control holds a credit. After
+each start of frame the driver writes the address of the next buffer and adds
+a credit for it, and it hands buffers back in order as the count of written
+frames grows. MediaTek's driver does this through a command queue that a
+closed daemon fills; the register order follows MediaTek's isp7s camsv
+driver, whose registers match this isp7sp engine, and its unit test. The
+format code for MIPI CSI-2 packing was found on the device with the lens
+covered: the code MediaTek's driver uses for RAW10 writes MediaTek's own
+packing, for which V4L2 has no format.
+
+Once the video decoder has started the clock scaling part of the VCP
+firmware, a register write into the CAM_MAIN power domain ends in an SError
+while that firmware is stopped. So, as in the sensor interface driver, the
+runtime PM callbacks start the coprocessor before they power the domains,
+and the PM core leaves the domains alone in system sleep. The driver refuses
+system sleep while it streams.
+---
+diff --git a/drivers/media/platform/mediatek/Kconfig b/drivers/media/platform/mediatek/Kconfig
+index 8d72c634b..799f0d696 100644
+--- a/drivers/media/platform/mediatek/Kconfig
++++ b/drivers/media/platform/mediatek/Kconfig
+@@ -7,5 +7,6 @@ source "drivers/media/platform/mediatek/mdp/Kconfig"
+ source "drivers/media/platform/mediatek/vcodec/Kconfig"
+ source "drivers/media/platform/mediatek/vpu/Kconfig"
+ source "drivers/media/platform/mediatek/mdp3/Kconfig"
++source "drivers/media/platform/mediatek/mt6897-camsv/Kconfig"
+ source "drivers/media/platform/mediatek/mt6897-seninf/Kconfig"
+ source "drivers/media/platform/mediatek/mt6897-vdec/Kconfig"
+diff --git a/drivers/media/platform/mediatek/Makefile b/drivers/media/platform/mediatek/Makefile
+index bb90c3408..6e7c3ab66 100644
+--- a/drivers/media/platform/mediatek/Makefile
++++ b/drivers/media/platform/mediatek/Makefile
+@@ -4,5 +4,6 @@ obj-y += mdp/
+ obj-y += vcodec/
+ obj-y += vpu/
+ obj-y += mdp3/
++obj-y += mt6897-camsv/
+ obj-y += mt6897-seninf/
+ obj-y += mt6897-vdec/
+diff --git a/drivers/media/platform/mediatek/mt6897-camsv/Kconfig b/drivers/media/platform/mediatek/mt6897-camsv/Kconfig
+new file mode 100644
+index 000000000..686eb1ac4
+--- /dev/null
++++ b/drivers/media/platform/mediatek/mt6897-camsv/Kconfig
+@@ -0,0 +1,19 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config VIDEO_MEDIATEK_MT6897_CAMSV
++	tristate "MediaTek MT6897 camsv raw capture"
++	depends on ARCH_MEDIATEK || COMPILE_TEST
++	depends on MTK_MT6897_VCP
++	depends on PM
++	depends on VIDEO_DEV
++	select MEDIA_CONTROLLER
++	select MFD_SYSCON
++	select V4L2_FWNODE
++	select VIDEOBUF2_DMA_CONTIG
++	select VIDEO_V4L2_SUBDEV_API
++	help
++	  Support for camsv1 of the MediaTek MT6897, the engine that writes
++	  the raw Bayer frames from the sensor interface to memory, as a V4L2
++	  capture device. It owns the media device of the camera.
++
++	  To compile this driver as a module, choose M here: the module will
++	  be called mt6897-camsv.
+diff --git a/drivers/media/platform/mediatek/mt6897-camsv/Makefile b/drivers/media/platform/mediatek/mt6897-camsv/Makefile
+new file mode 100644
+index 000000000..41a04a7f3
+--- /dev/null
++++ b/drivers/media/platform/mediatek/mt6897-camsv/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_VIDEO_MEDIATEK_MT6897_CAMSV) += mt6897-camsv.o
+diff --git a/drivers/media/platform/mediatek/mt6897-camsv/mt6897-camsv.c b/drivers/media/platform/mediatek/mt6897-camsv/mt6897-camsv.c
+new file mode 100644
+index 000000000..98f4cbff4
+--- /dev/null
++++ b/drivers/media/platform/mediatek/mt6897-camsv/mt6897-camsv.c
+@@ -0,0 +1,1115 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6897 camsv, the raw capture engine of the camera
++ *
++ * camsv1 takes cam-mux 0 of the sensor interface (seninf) and writes the
++ * frames of its tag 0 to memory as they arrive, in MIPI CSI-2 packed RAW10.
++ * There is no ISP on this path: the frames are the sensor's Bayer data.
++ *
++ * The engine keeps two copies of its configuration: the outer copy that
++ * software writes for the coming frame, and the inner copy in use, which the
++ * hardware loads from the outer one at the start of each frame. Frames go to
++ * the address in the image DMA registers when the frame buffer control (FBC)
++ * holds a credit; software adds one credit per buffer. This driver writes the
++ * address of the next buffer and adds its credit right after a start of frame,
++ * so that it is loaded at the following one, and counts the written frames to
++ * hand buffers back in order. MediaTek's driver does the same through a
++ * command queue run by a closed daemon; the register order follows its isp7s
++ * driver (cam_legacy/mtk_cam-sv.c), whose camsv registers match this isp7sp
++ * engine, and its unit test.
++ *
++ * The format codes were found on the device with the lens covered: code 8
++ * writes MIPI CSI-2 packing, code 1 MediaTek's own packing.
++ *
++ * Power: as for the sensor interface, the CAM_MAIN domain takes register
++ * writes only while the VCP firmware runs, once that firmware scales the
++ * multimedia clocks. So the runtime PM callbacks start the coprocessor, then
++ * power the domains, then enable the clocks, and the PM core leaves the
++ * domains alone in system sleep.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/ktime.h>
++#include <linux/list.h>
++#include <linux/mfd/syscon.h>
++#include <linux/module.h>
++#include <linux/mod_devicetable.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/pm_domain.h>
++#include <linux/pm_runtime.h>
++#include <linux/property.h>
++#include <linux/regmap.h>
++#include <linux/soc/mediatek/mt6897-vcp.h>
++#include <linux/spinlock.h>
++
++#include <media/media-device.h>
++#include <media/media-entity.h>
++#include <media/v4l2-async.h>
++#include <media/v4l2-common.h>
++#include <media/v4l2-device.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-ioctl.h>
++#include <media/v4l2-mc.h>
++#include <media/v4l2-subdev.h>
++#include <media/videobuf2-dma-contig.h>
++#include <media/videobuf2-v4l2.h>
++
++#define CAMSV_DRV_NAME			"mt6897-camsv"
++
++/* central registers, the same offsets in the outer and the inner copy */
++#define CAMSV_DMA_EN_IMG		0x040
++#define  CAMSV_DMA_EN_TAG0		BIT(0)
++#define CAMSV_DCM_DIS			0x07c
++#define CAMSV_SEN_MODE			0x140
++#define  CAMSV_CMOS_EN			BIT(0)
++#define  CAMSV_TG_MODE_OFF		BIT(11)
++#define  CAMSV_CAM_SUB_EN		BIT(16)
++#define  CAMSV_VS_SUB_EN		BIT(17)
++#define  CAMSV_SOF_SUB_EN		BIT(18)
++#define  CAMSV_DOWN_SAMPLE_EN		BIT(19)
++#define CAMSV_SUB_PERIOD		0x144
++#define CAMSV_VF_CON			0x148
++#define  CAMSV_VFDATA_EN		BIT(0)
++#define  CAMSV_SINGLE_MODE		BIT(1)
++#define CAMSV_PATH_CFG			0x14c
++#define  CAMSV_SYNC_VF_EN_DB_LOAD_DIS	BIT(8)
++#define CAMSV_ERR_CTL			0x170
++#define  CAMSV_GRAB_ERR_EN		BIT(5)
++#define CAMSV_TIME_STAMP_CTL		0x18c
++#define  CAMSV_TIME_STP_EN		BIT(1)
++#define CAMSV_MODULE_DB			0x1b4
++#define  CAMSV_CAM_DB_EN		BIT(30)
++#define CAMSV_GROUP_TAG0		0x1b8
++#define CAMSV_LAST_TAG			0x1c8
++#define CAMSV_FIRST_TAG			0x1cc
++#define CAMSV_SW_CTL			0x1d0
++#define CAMSV_DCIF_SET			0x1d4
++#define CAMSV_DCIF_SEL			0x1d8
++#define CAMSV_DONE_STATUS_EN		0x344
++#define CAMSV_DONE_STATUS		0x348
++#define  CAMSV_DONE_GROUP0		(BIT(16) | BIT(0))
++#define CAMSV_ERR_STATUS_EN		0x34c
++#define CAMSV_ERR_STATUS		0x350	/* read from the inner copy */
++#define  CAMSV_ERR_GRAB_TAG0		BIT(8)
++#define  CAMSV_ERR_OVERRUN_TAG0		BIT(9)
++#define CAMSV_SOF_STATUS_EN		0x35c
++#define CAMSV_SOF_STATUS		0x360
++#define  CAMSV_SOF_TAG0			BIT(2)
++#define CAMSV_COMMON_STATUS_EN		0x364
++#define CAMSV_CHANNEL_STATUS_EN		0x36c
++
++/* per tag, at TAG_STEP apart; tag 0 is the first */
++#define CAMSV_FBC0			0x540
++#define  CAMSV_RCNT_INC			BIT(7)
++#define  CAMSV_FBC_EN			BIT(15)
++#define CAMSV_FBC1			0x544
++#define  CAMSV_FBC1_WCNT		GENMASK(15, 8)
++#define CAMSV_GRAB_PXL			0x548
++#define CAMSV_GRAB_LIN			0x54c
++#define  CAMSV_GRAB_END			GENMASK(31, 16)
++#define CAMSV_VF_ST			0x550
++#define  CAMSV_VF_ST_FRAMES		GENMASK(31, 24)
++#define CAMSV_FORMAT			0x554
++#define  CAMSV_FMT			GENMASK(3, 0)
++#define  CAMSV_FMT_RAW10_MIPI		8
++#define  CAMSV_UNPACK_MODE		BIT(4)
++#define  CAMSV_UFE_EN			BIT(26)
++#define CAMSV_TAG_STEP			0x40
++#define CAMSV_NUM_TAGS			8
++
++/* image DMA */
++#define CAMSV_DMA_SW_RST_CTL		0x020
++#define  CAMSV_DMA_RST			BIT(0)
++#define  CAMSV_DMA_RST_DONE		BIT(1)
++#define CAMSV_WDMA_BASE_ADDR		0x200
++#define CAMSV_WDMA_BASE_MSB		0x204
++#define  CAMSV_WDMA_MSB			GENMASK(3, 0)
++#define CAMSV_WDMA_BASIC		0x210
++#define  CAMSV_WDMA_STRIDE		GENMASK(31, 16)
++
++/* command queue: not used, but reset with the engine */
++#define CAMSV_CQTOP_SW_RST_CTL		0x010
++#define  CAMSV_CQTOP_RST		BIT(0)
++#define  CAMSV_CQTOP_RST_DONE		BIT(1)
++#define CAMSV_CQ_EN			0x100
++#define CAMSV_CQ_SUB_EN			0x130
++#define  CAMSV_CQ_RESET			BIT(16)
++
++/* camsys_main: the reset of camsv id 0 */
++#define CAMSYS_SW_RST_1			0x058
++#define  CAMSYS_CAMSV0_RST		GENMASK(1, 0)
++
++#define CAMSV_RESET_TIMEOUT_US		100000
++
++#define CAMSV_MIN_WIDTH			64
++#define CAMSV_MAX_WIDTH			8192
++#define CAMSV_MIN_HEIGHT		64
++#define CAMSV_MAX_HEIGHT		8192
++#define CAMSV_MAX_STRIDE		0xfff0
++#define CAMSV_DEF_WIDTH			1632
++#define CAMSV_DEF_HEIGHT		1224
++
++static const char * const camsv_clk_names[] = {
++	"cam", "larb14", "camsv-top", "cam2mm0-gals", "cam2mm1-gals",
++	"cam2sys-gals", "cam2mm2-gals", "camsv", "top-cam", "camtg", "camtm",
++};
++
++static const char * const camsv_pd_names[] = { "cam-vcore", "cam-main" };
++
++static const char * const camsv_irq_names[] = { "done", "error", "sof" };
++
++struct camsv_format {
++	u32 fourcc;
++	u32 code;
++};
++
++/* camsv does not reorder pixels, so any Bayer order goes */
++static const struct camsv_format camsv_formats[] = {
++	{ V4L2_PIX_FMT_SBGGR10P, MEDIA_BUS_FMT_SBGGR10_1X10 },
++	{ V4L2_PIX_FMT_SGBRG10P, MEDIA_BUS_FMT_SGBRG10_1X10 },
++	{ V4L2_PIX_FMT_SGRBG10P, MEDIA_BUS_FMT_SGRBG10_1X10 },
++	{ V4L2_PIX_FMT_SRGGB10P, MEDIA_BUS_FMT_SRGGB10_1X10 },
++};
++
++struct camsv_buffer {
++	struct vb2_v4l2_buffer vb;
++	struct list_head list;
++	dma_addr_t addr;
++};
++
++struct mt6897_camsv {
++	struct device *dev;
++	void __iomem *base;		/* central, outer copy */
++	void __iomem *inner;		/* central, the copy in use */
++	void __iomem *dma;		/* image DMA */
++	void __iomem *cq;		/* command queue */
++	struct regmap *camsys;
++	struct clk_bulk_data clks[ARRAY_SIZE(camsv_clk_names)];
++	struct dev_pm_domain_list *pds;
++	struct mt6897_vcp *vcp;
++	int irqs[ARRAY_SIZE(camsv_irq_names)];
++
++	struct media_device mdev;
++	struct v4l2_device v4l2_dev;
++	struct v4l2_async_notifier notifier;
++	struct video_device vdev;
++	struct media_pad pad;
++	struct media_pipeline pipe;
++	struct vb2_queue queue;
++	struct mutex lock;		/* serializes the video device ioctls */
++	struct v4l2_pix_format fmt;
++	struct media_pad *source_pad;	/* while streaming */
++
++	spinlock_t irqlock;		/* the buffer lists and counters below */
++	struct list_head queued;	/* waiting for the engine */
++	struct camsv_buffer *pending;	/* written to the outer copy */
++	struct list_head inflight;	/* loaded at a start of frame, in order */
++	u32 wcnt;			/* last written frame count seen */
++	u32 frames;			/* last frame counter seen */
++	u32 sequence;			/* U32_MAX before the first frame */
++	unsigned int errors;
++};
++
++static inline struct camsv_buffer *to_camsv_buffer(struct vb2_v4l2_buffer *vb)
++{
++	return container_of(vb, struct camsv_buffer, vb);
++}
++
++static const struct camsv_format *camsv_find_format(u32 fourcc)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(camsv_formats); i++)
++		if (camsv_formats[i].fourcc == fourcc)
++			return &camsv_formats[i];
++	return NULL;
++}
++
++/* ---- hardware ------------------------------------------------------------ */
++
++static void camsv_update(void __iomem *reg, u32 mask, u32 val)
++{
++	writel((readl(reg) & ~mask) | (val & mask), reg);
++}
++
++/* Load the outer copy into the inner one */
++static void camsv_toggle_db(struct mt6897_camsv *sv)
++{
++	camsv_update(sv->base + CAMSV_MODULE_DB, CAMSV_CAM_DB_EN, 0);
++	camsv_update(sv->base + CAMSV_MODULE_DB, CAMSV_CAM_DB_EN, CAMSV_CAM_DB_EN);
++}
++
++static void camsv_toggle_tg_db(struct mt6897_camsv *sv)
++{
++	camsv_update(sv->base + CAMSV_PATH_CFG, CAMSV_SYNC_VF_EN_DB_LOAD_DIS,
++		     CAMSV_SYNC_VF_EN_DB_LOAD_DIS);
++	camsv_update(sv->base + CAMSV_PATH_CFG, CAMSV_SYNC_VF_EN_DB_LOAD_DIS, 0);
++}
++
++static int camsv_reset_cq(struct mt6897_camsv *sv)
++{
++	u32 val;
++	int ret;
++
++	writel(0, sv->cq + CAMSV_CQTOP_SW_RST_CTL);
++	writel(CAMSV_CQTOP_RST, sv->cq + CAMSV_CQTOP_SW_RST_CTL);
++	ret = readl_poll_timeout(sv->cq + CAMSV_CQTOP_SW_RST_CTL, val,
++				 val & CAMSV_CQTOP_RST_DONE, 1,
++				 CAMSV_RESET_TIMEOUT_US);
++	writel(0, sv->cq + CAMSV_CQTOP_SW_RST_CTL);
++	if (ret)
++		dev_err(sv->dev, "the command queue reset did not finish\n");
++	return ret;
++}
++
++/*
++ * The engine reset. The DMA reset completes only once the DMA has no write
++ * left in flight, so after it no buffer is written any more.
++ */
++static int camsv_reset(struct mt6897_camsv *sv)
++{
++	u32 val;
++	int ret;
++
++	writel(0, sv->dma + CAMSV_DMA_SW_RST_CTL);
++	writel(CAMSV_DMA_RST, sv->dma + CAMSV_DMA_SW_RST_CTL);
++	ret = readl_poll_timeout(sv->dma + CAMSV_DMA_SW_RST_CTL, val,
++				 val & CAMSV_DMA_RST_DONE, 1,
++				 CAMSV_RESET_TIMEOUT_US);
++	if (ret) {
++		dev_err(sv->dev, "the DMA reset did not finish: 0x%08x\n", val);
++		return ret;
++	}
++	writel(0, sv->base + CAMSV_DCM_DIS);
++	writel(0, sv->base + CAMSV_SW_CTL);
++	writel(1, sv->base + CAMSV_SW_CTL);
++	writel(0, sv->dma + CAMSV_DMA_SW_RST_CTL);
++	writel(0, sv->base + CAMSV_SW_CTL);
++
++	ret = camsv_reset_cq(sv);
++	if (ret)
++		return ret;
++	camsv_update(sv->cq + CAMSV_CQ_EN, CAMSV_CQ_RESET, CAMSV_CQ_RESET);
++	camsv_update(sv->cq + CAMSV_CQ_SUB_EN, CAMSV_CQ_RESET, CAMSV_CQ_RESET);
++	camsv_update(sv->cq + CAMSV_CQ_SUB_EN, CAMSV_CQ_RESET, 0);
++	camsv_update(sv->cq + CAMSV_CQ_EN, CAMSV_CQ_RESET, 0);
++	return 0;
++}
++
++/* The reset of the whole engine from the camera system */
++static int camsv_reset_top(struct mt6897_camsv *sv)
++{
++	int ret;
++
++	ret = camsv_reset_cq(sv);
++	if (ret)
++		return ret;
++	regmap_write(sv->camsys, CAMSYS_SW_RST_1, 0);
++	regmap_write(sv->camsys, CAMSYS_SW_RST_1, CAMSYS_CAMSV0_RST);
++	regmap_write(sv->camsys, CAMSYS_SW_RST_1, 0);
++	return 0;
++}
++
++/* Point the outer copy at a buffer and give the engine a credit for it */
++static void camsv_program(struct mt6897_camsv *sv, struct camsv_buffer *buf)
++{
++	writel(lower_32_bits(buf->addr), sv->dma + CAMSV_WDMA_BASE_ADDR);
++	writel(FIELD_PREP(CAMSV_WDMA_MSB, upper_32_bits(buf->addr)),
++	       sv->dma + CAMSV_WDMA_BASE_MSB);
++	writel(readl(sv->base + CAMSV_FBC0) | CAMSV_RCNT_INC,
++	       sv->base + CAMSV_FBC0);
++}
++
++static int camsv_hw_start(struct mt6897_camsv *sv, struct camsv_buffer *first)
++{
++	const struct v4l2_pix_format *pix = &sv->fmt;
++	int ret;
++
++	ret = camsv_reset_top(sv);
++	if (ret)
++		return ret;
++
++	/* common configuration */
++	camsv_update(sv->base + CAMSV_TIME_STAMP_CTL, CAMSV_TIME_STP_EN,
++		     CAMSV_TIME_STP_EN);
++	camsv_update(sv->base + CAMSV_VF_CON, CAMSV_SINGLE_MODE, 0);
++	camsv_update(sv->base + CAMSV_PATH_CFG, CAMSV_SYNC_VF_EN_DB_LOAD_DIS, 0);
++	ret = camsv_reset(sv);
++	if (ret)
++		return ret;
++	camsv_update(sv->base + CAMSV_MODULE_DB, CAMSV_CAM_DB_EN, 0);
++	camsv_update(sv->base + CAMSV_SEN_MODE,
++		     CAMSV_CAM_SUB_EN | CAMSV_DOWN_SAMPLE_EN | CAMSV_SOF_SUB_EN |
++		     CAMSV_VS_SUB_EN, 0);
++	writel(0, sv->base + CAMSV_SUB_PERIOD);
++	writel(BIT(0), sv->base + CAMSV_GROUP_TAG0);	/* group 0 is tag 0 */
++	writel(CAMSV_DONE_GROUP0, sv->base + CAMSV_DONE_STATUS_EN);
++	camsv_update(sv->base + CAMSV_ERR_CTL, CAMSV_GRAB_ERR_EN,
++		     CAMSV_GRAB_ERR_EN);
++
++	/* tag 0 */
++	writel(BIT(0), sv->base + CAMSV_FIRST_TAG);
++	writel(BIT(0), sv->base + CAMSV_LAST_TAG);
++	writel(FIELD_PREP(CAMSV_GRAB_END, pix->width), sv->base + CAMSV_GRAB_PXL);
++	writel(FIELD_PREP(CAMSV_GRAB_END, pix->height), sv->base + CAMSV_GRAB_LIN);
++	camsv_update(sv->base + CAMSV_FORMAT,
++		     CAMSV_FMT | CAMSV_UNPACK_MODE | CAMSV_UFE_EN,
++		     FIELD_PREP(CAMSV_FMT, CAMSV_FMT_RAW10_MIPI));
++	writel(CAMSV_ERR_GRAB_TAG0 | CAMSV_ERR_OVERRUN_TAG0,
++	       sv->base + CAMSV_ERR_STATUS_EN);
++	writel(CAMSV_SOF_TAG0, sv->base + CAMSV_SOF_STATUS_EN);
++	camsv_update(sv->dma + CAMSV_WDMA_BASIC, CAMSV_WDMA_STRIDE,
++		     FIELD_PREP(CAMSV_WDMA_STRIDE, pix->bytesperline));
++
++	/* the first buffer */
++	writel(CAMSV_FBC_EN, sv->base + CAMSV_FBC0);
++	camsv_program(sv, first);
++	writel(CAMSV_DMA_EN_TAG0, sv->base + CAMSV_DMA_EN_IMG);
++	camsv_toggle_db(sv);
++
++	sv->wcnt = FIELD_GET(CAMSV_FBC1_WCNT, readl(sv->inner + CAMSV_FBC1));
++	sv->frames = FIELD_GET(CAMSV_VF_ST_FRAMES, readl(sv->base + CAMSV_VF_ST));
++
++	/* start, the way MediaTek's unit test does */
++	camsv_toggle_tg_db(sv);
++	camsv_update(sv->base + CAMSV_SEN_MODE, CAMSV_TG_MODE_OFF, 0);
++	camsv_update(sv->base + CAMSV_SEN_MODE, CAMSV_CMOS_EN, CAMSV_CMOS_EN);
++	camsv_update(sv->base + CAMSV_VF_CON, CAMSV_VFDATA_EN, CAMSV_VFDATA_EN);
++	return 0;
++}
++
++static void camsv_hw_stop(struct mt6897_camsv *sv)
++{
++	unsigned int i;
++
++	writel(1, sv->base + CAMSV_DCM_DIS);
++	writel(0, sv->base + CAMSV_CHANNEL_STATUS_EN);
++	writel(0, sv->base + CAMSV_COMMON_STATUS_EN);
++	writel(0, sv->base + CAMSV_DONE_STATUS_EN);
++	writel(0, sv->base + CAMSV_ERR_STATUS_EN);
++	writel(0, sv->base + CAMSV_SOF_STATUS_EN);
++	for (i = 0; i < CAMSV_NUM_TAGS; i++) {
++		writel(0, sv->inner + CAMSV_GRAB_PXL + CAMSV_TAG_STEP * i);
++		writel(0, sv->inner + CAMSV_GRAB_LIN + CAMSV_TAG_STEP * i);
++	}
++	camsv_update(sv->base + CAMSV_SEN_MODE, CAMSV_TG_MODE_OFF,
++		     CAMSV_TG_MODE_OFF);
++	camsv_update(sv->base + CAMSV_VF_CON, CAMSV_VFDATA_EN, 0);
++	camsv_toggle_tg_db(sv);
++	camsv_update(sv->base + CAMSV_SEN_MODE, CAMSV_CMOS_EN, 0);
++	camsv_reset(sv);
++	writel(0, sv->base + CAMSV_DMA_EN_IMG);
++	writel(0, sv->base + CAMSV_DCIF_SET);
++	writel(0, sv->base + CAMSV_DCIF_SEL);
++	camsv_toggle_db(sv);
++	writel(0, sv->base + CAMSV_FBC0);
++}
++
++/* Hand back the buffers of the frames written since the last look */
++static void camsv_complete_written(struct mt6897_camsv *sv)
++{
++	u32 wcnt = FIELD_GET(CAMSV_FBC1_WCNT, readl(sv->inner + CAMSV_FBC1));
++	u32 written = (wcnt - sv->wcnt) & 0xff;
++	struct camsv_buffer *buf;
++
++	sv->wcnt = wcnt;
++	while (written-- && !list_empty(&sv->inflight)) {
++		buf = list_first_entry(&sv->inflight, struct camsv_buffer, list);
++		list_del(&buf->list);
++		vb2_buffer_done(&buf->vb.vb2_buf, VB2_BUF_STATE_DONE);
++	}
++}
++
++static irqreturn_t camsv_irq(int irq, void *data)
++{
++	struct mt6897_camsv *sv = data;
++	struct camsv_buffer *buf;
++	u32 done, sof, err, frames;
++
++	/* the status words clear when read: one reader for the three lines */
++	spin_lock(&sv->irqlock);
++	done = readl(sv->base + CAMSV_DONE_STATUS);
++	sof = readl(sv->base + CAMSV_SOF_STATUS);
++	err = readl(sv->inner + CAMSV_ERR_STATUS);
++	if (!done && !sof && !err) {
++		spin_unlock(&sv->irqlock);
++		return IRQ_NONE;
++	}
++
++	if (err) {
++		sv->errors++;
++		dev_err_ratelimited(sv->dev, "error status 0x%08x\n", err);
++	}
++
++	/* the buffer written to the outer copy was loaded at this frame start */
++	if ((sof & CAMSV_SOF_TAG0) && sv->pending) {
++		frames = FIELD_GET(CAMSV_VF_ST_FRAMES, readl(sv->base + CAMSV_VF_ST));
++		if (sv->sequence == U32_MAX)
++			sv->sequence = 0;
++		else
++			sv->sequence += (frames - sv->frames) & 0xff;
++		sv->frames = frames;
++		buf = sv->pending;
++		buf->vb.vb2_buf.timestamp = ktime_get_ns();
++		buf->vb.sequence = sv->sequence;
++		buf->vb.field = V4L2_FIELD_NONE;
++		list_add_tail(&buf->list, &sv->inflight);
++		sv->pending = NULL;
++	}
++
++	camsv_complete_written(sv);
++
++	/* the next buffer, loaded at the next frame start */
++	if ((sof & CAMSV_SOF_TAG0) && !sv->pending && !list_empty(&sv->queued)) {
++		buf = list_first_entry(&sv->queued, struct camsv_buffer, list);
++		list_del(&buf->list);
++		camsv_program(sv, buf);
++		sv->pending = buf;
++	}
++	spin_unlock(&sv->irqlock);
++	return IRQ_HANDLED;
++}
++
++static void camsv_irqs_enable(struct mt6897_camsv *sv, bool on)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(sv->irqs); i++) {
++		if (on)
++			enable_irq(sv->irqs[i]);
++		else
++			disable_irq(sv->irqs[i]);
++	}
++}
++
++/* ---- videobuf2 ----------------------------------------------------------- */
++
++static int camsv_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
++			     unsigned int *nplanes, unsigned int sizes[],
++			     struct device *alloc_devs[])
++{
++	struct mt6897_camsv *sv = vb2_get_drv_priv(vq);
++	unsigned int size = sv->fmt.sizeimage;
++
++	if (*nplanes)
++		return sizes[0] < size ? -EINVAL : 0;
++
++	*nplanes = 1;
++	sizes[0] = size;
++	return 0;
++}
++
++static int camsv_buf_prepare(struct vb2_buffer *vb)
++{
++	struct mt6897_camsv *sv = vb2_get_drv_priv(vb->vb2_queue);
++	struct camsv_buffer *buf = to_camsv_buffer(to_vb2_v4l2_buffer(vb));
++
++	if (vb2_plane_size(vb, 0) < sv->fmt.sizeimage)
++		return -EINVAL;
++
++	vb2_set_plane_payload(vb, 0, sv->fmt.sizeimage);
++	buf->addr = vb2_dma_contig_plane_dma_addr(vb, 0);
++	return 0;
++}
++
++static void camsv_buf_queue(struct vb2_buffer *vb)
++{
++	struct mt6897_camsv *sv = vb2_get_drv_priv(vb->vb2_queue);
++	struct camsv_buffer *buf = to_camsv_buffer(to_vb2_v4l2_buffer(vb));
++	unsigned long flags;
++
++	spin_lock_irqsave(&sv->irqlock, flags);
++	list_add_tail(&buf->list, &sv->queued);
++	spin_unlock_irqrestore(&sv->irqlock, flags);
++}
++
++static void camsv_return_buffers(struct mt6897_camsv *sv,
++				 enum vb2_buffer_state state)
++{
++	struct camsv_buffer *buf, *tmp;
++	unsigned long flags;
++
++	spin_lock_irqsave(&sv->irqlock, flags);
++	if (sv->pending) {
++		list_add_tail(&sv->pending->list, &sv->inflight);
++		sv->pending = NULL;
++	}
++	list_splice_tail_init(&sv->queued, &sv->inflight);
++	list_for_each_entry_safe(buf, tmp, &sv->inflight, list) {
++		list_del(&buf->list);
++		vb2_buffer_done(&buf->vb.vb2_buf, state);
++	}
++	spin_unlock_irqrestore(&sv->irqlock, flags);
++}
++
++static int camsv_start_streaming(struct vb2_queue *vq, unsigned int count)
++{
++	struct mt6897_camsv *sv = vb2_get_drv_priv(vq);
++	struct camsv_buffer *first;
++	struct v4l2_subdev *source;
++	struct media_pad *pad;
++	unsigned long flags;
++	int ret;
++
++	ret = video_device_pipeline_start(&sv->vdev, &sv->pipe);
++	if (ret)
++		goto err_buffers;
++
++	pad = media_pad_remote_pad_first(&sv->pad);
++	if (!pad) {
++		ret = -ENOLINK;
++		goto err_pipeline;
++	}
++	source = media_entity_to_v4l2_subdev(pad->entity);
++
++	ret = pm_runtime_resume_and_get(sv->dev);
++	if (ret)
++		goto err_pipeline;
++
++	spin_lock_irqsave(&sv->irqlock, flags);
++	first = list_first_entry(&sv->queued, struct camsv_buffer, list);
++	list_del(&first->list);
++	sv->pending = first;
++	sv->sequence = U32_MAX;
++	sv->errors = 0;
++	spin_unlock_irqrestore(&sv->irqlock, flags);
++
++	/* camsv before the source, as MediaTek's driver starts a camsv-only path */
++	ret = camsv_hw_start(sv, first);
++	if (ret)
++		goto err_hw;
++	camsv_irqs_enable(sv, true);
++
++	ret = v4l2_subdev_enable_streams(source, pad->index, BIT_ULL(0));
++	if (ret) {
++		dev_err(sv->dev, "starting %s failed: %d\n", source->name, ret);
++		goto err_irqs;
++	}
++	sv->source_pad = pad;
++	return 0;
++
++err_irqs:
++	camsv_irqs_enable(sv, false);
++err_hw:
++	camsv_hw_stop(sv);
++	pm_runtime_put_sync(sv->dev);
++err_pipeline:
++	video_device_pipeline_stop(&sv->vdev);
++err_buffers:
++	camsv_return_buffers(sv, VB2_BUF_STATE_QUEUED);
++	return ret;
++}
++
++static void camsv_stop_streaming(struct vb2_queue *vq)
++{
++	struct mt6897_camsv *sv = vb2_get_drv_priv(vq);
++	struct media_pad *pad = sv->source_pad;
++	unsigned long flags;
++
++	camsv_irqs_enable(sv, false);
++	spin_lock_irqsave(&sv->irqlock, flags);
++	camsv_complete_written(sv);
++	spin_unlock_irqrestore(&sv->irqlock, flags);
++
++	/* the engine first, then the source; the reset waits for the DMA */
++	camsv_hw_stop(sv);
++	v4l2_subdev_disable_streams(media_entity_to_v4l2_subdev(pad->entity),
++				    pad->index, BIT_ULL(0));
++	sv->source_pad = NULL;
++	if (sv->errors)
++		dev_info(sv->dev, "%u errors while streaming\n", sv->errors);
++
++	pm_runtime_put_sync(sv->dev);
++	camsv_return_buffers(sv, VB2_BUF_STATE_ERROR);
++	video_device_pipeline_stop(&sv->vdev);
++}
++
++static const struct vb2_ops camsv_vb2_ops = {
++	.queue_setup = camsv_queue_setup,
++	.buf_prepare = camsv_buf_prepare,
++	.buf_queue = camsv_buf_queue,
++	.start_streaming = camsv_start_streaming,
++	.stop_streaming = camsv_stop_streaming,
++};
++
++/* ---- video device -------------------------------------------------------- */
++
++static void camsv_try_fmt(struct v4l2_pix_format *pix)
++{
++	const struct camsv_format *cf = camsv_find_format(pix->pixelformat);
++	u32 min_bpl;
++
++	if (!cf)
++		pix->pixelformat = camsv_formats[0].fourcc;
++
++	/* four pixels in five bytes, Bayer pairs of lines */
++	v4l_bound_align_image(&pix->width, CAMSV_MIN_WIDTH, CAMSV_MAX_WIDTH, 2,
++			      &pix->height, CAMSV_MIN_HEIGHT, CAMSV_MAX_HEIGHT,
++			      1, 0);
++	/* the DMA writes whole 16 byte words of each line */
++	min_bpl = ALIGN(pix->width * 5 / 4, 16);
++	pix->bytesperline = clamp_t(u32, ALIGN(pix->bytesperline, 16), min_bpl,
++				    CAMSV_MAX_STRIDE);
++	pix->sizeimage = pix->bytesperline * pix->height;
++	pix->field = V4L2_FIELD_NONE;
++	pix->colorspace = V4L2_COLORSPACE_RAW;
++	pix->ycbcr_enc = V4L2_YCBCR_ENC_DEFAULT;
++	pix->quantization = V4L2_QUANTIZATION_FULL_RANGE;
++	pix->xfer_func = V4L2_XFER_FUNC_NONE;
++	pix->flags = 0;
++}
++
++static int camsv_querycap(struct file *file, void *priv,
++			  struct v4l2_capability *cap)
++{
++	strscpy(cap->driver, CAMSV_DRV_NAME, sizeof(cap->driver));
++	strscpy(cap->card, "MediaTek MT6897 camsv", sizeof(cap->card));
++	return 0;
++}
++
++static int camsv_enum_fmt(struct file *file, void *priv,
++			  struct v4l2_fmtdesc *f)
++{
++	unsigned int i, n = 0;
++
++	for (i = 0; i < ARRAY_SIZE(camsv_formats); i++) {
++		if (f->mbus_code && f->mbus_code != camsv_formats[i].code)
++			continue;
++		if (n++ == f->index) {
++			f->pixelformat = camsv_formats[i].fourcc;
++			return 0;
++		}
++	}
++	return -EINVAL;
++}
++
++static int camsv_g_fmt(struct file *file, void *priv, struct v4l2_format *f)
++{
++	struct mt6897_camsv *sv = video_drvdata(file);
++
++	f->fmt.pix = sv->fmt;
++	return 0;
++}
++
++static int camsv_try_fmt_vid_cap(struct file *file, void *priv,
++				 struct v4l2_format *f)
++{
++	camsv_try_fmt(&f->fmt.pix);
++	return 0;
++}
++
++static int camsv_s_fmt(struct file *file, void *priv, struct v4l2_format *f)
++{
++	struct mt6897_camsv *sv = video_drvdata(file);
++
++	if (vb2_is_busy(&sv->queue))
++		return -EBUSY;
++
++	camsv_try_fmt(&f->fmt.pix);
++	sv->fmt = f->fmt.pix;
++	return 0;
++}
++
++static int camsv_enum_framesizes(struct file *file, void *priv,
++				 struct v4l2_frmsizeenum *fsize)
++{
++	if (fsize->index || !camsv_find_format(fsize->pixel_format))
++		return -EINVAL;
++
++	fsize->type = V4L2_FRMSIZE_TYPE_STEPWISE;
++	fsize->stepwise.min_width = CAMSV_MIN_WIDTH;
++	fsize->stepwise.max_width = CAMSV_MAX_WIDTH;
++	fsize->stepwise.step_width = 4;
++	fsize->stepwise.min_height = CAMSV_MIN_HEIGHT;
++	fsize->stepwise.max_height = CAMSV_MAX_HEIGHT;
++	fsize->stepwise.step_height = 2;
++	return 0;
++}
++
++static const struct v4l2_ioctl_ops camsv_ioctl_ops = {
++	.vidioc_querycap = camsv_querycap,
++	.vidioc_enum_fmt_vid_cap = camsv_enum_fmt,
++	.vidioc_g_fmt_vid_cap = camsv_g_fmt,
++	.vidioc_s_fmt_vid_cap = camsv_s_fmt,
++	.vidioc_try_fmt_vid_cap = camsv_try_fmt_vid_cap,
++	.vidioc_enum_framesizes = camsv_enum_framesizes,
++	.vidioc_reqbufs = vb2_ioctl_reqbufs,
++	.vidioc_create_bufs = vb2_ioctl_create_bufs,
++	.vidioc_prepare_buf = vb2_ioctl_prepare_buf,
++	.vidioc_querybuf = vb2_ioctl_querybuf,
++	.vidioc_qbuf = vb2_ioctl_qbuf,
++	.vidioc_dqbuf = vb2_ioctl_dqbuf,
++	.vidioc_expbuf = vb2_ioctl_expbuf,
++	.vidioc_streamon = vb2_ioctl_streamon,
++	.vidioc_streamoff = vb2_ioctl_streamoff,
++};
++
++static const struct v4l2_file_operations camsv_fops = {
++	.owner = THIS_MODULE,
++	.open = v4l2_fh_open,
++	.release = vb2_fop_release,
++	.poll = vb2_fop_poll,
++	.mmap = vb2_fop_mmap,
++	.unlocked_ioctl = video_ioctl2,
++};
++
++/* The source pad of the sensor interface has to carry this very format */
++static int camsv_link_validate(struct media_link *link)
++{
++	struct video_device *vdev = media_entity_to_video_device(link->sink->entity);
++	struct mt6897_camsv *sv = video_get_drvdata(vdev);
++	struct v4l2_subdev *sd = media_entity_to_v4l2_subdev(link->source->entity);
++	const struct camsv_format *cf = camsv_find_format(sv->fmt.pixelformat);
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
++		.pad = link->source->index,
++	};
++	int ret;
++
++	ret = v4l2_subdev_call_state_active(sd, pad, get_fmt, &fmt);
++	if (ret)
++		return ret;
++
++	if (fmt.format.width != sv->fmt.width ||
++	    fmt.format.height != sv->fmt.height || fmt.format.code != cf->code) {
++		dev_dbg(sv->dev, "%s gives %ux%u 0x%04x, the video node wants %ux%u 0x%04x\n",
++			sd->name, fmt.format.width, fmt.format.height,
++			fmt.format.code, sv->fmt.width, sv->fmt.height, cf->code);
++		return -EPIPE;
++	}
++	return 0;
++}
++
++static const struct media_entity_operations camsv_entity_ops = {
++	.link_validate = camsv_link_validate,
++};
++
++/* ---- the sensor interface -------------------------------------------------- */
++
++static int camsv_notify_bound(struct v4l2_async_notifier *notifier,
++			      struct v4l2_subdev *sd,
++			      struct v4l2_async_connection *asc)
++{
++	struct mt6897_camsv *sv = container_of(notifier, struct mt6897_camsv,
++					       notifier);
++
++	dev_dbg(sv->dev, "bound %s\n", sd->name);
++	return v4l2_create_fwnode_links_to_pad(sd, &sv->pad,
++					       MEDIA_LNK_FL_ENABLED |
++					       MEDIA_LNK_FL_IMMUTABLE);
++}
++
++static int camsv_notify_complete(struct v4l2_async_notifier *notifier)
++{
++	struct mt6897_camsv *sv = container_of(notifier, struct mt6897_camsv,
++					       notifier);
++	int ret;
++
++	ret = v4l2_device_register_subdev_nodes(&sv->v4l2_dev);
++	if (ret)
++		return ret;
++	return media_device_register(&sv->mdev);
++}
++
++static const struct v4l2_async_notifier_operations camsv_notify_ops = {
++	.bound = camsv_notify_bound,
++	.complete = camsv_notify_complete,
++};
++
++static int camsv_parse_endpoint(struct mt6897_camsv *sv)
++{
++	struct v4l2_async_connection *asc;
++	struct fwnode_handle *ep;
++	int ret = 0;
++
++	ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(sv->dev), 0, 0, 0);
++	if (!ep)
++		return dev_err_probe(sv->dev, -ENODEV, "no input endpoint\n");
++
++	asc = v4l2_async_nf_add_fwnode_remote(&sv->notifier, ep,
++					      struct v4l2_async_connection);
++	if (IS_ERR(asc))
++		ret = dev_err_probe(sv->dev, PTR_ERR(asc),
++				    "adding the sensor interface failed\n");
++	fwnode_handle_put(ep);
++	return ret;
++}
++
++/* ---- power and probe ----------------------------------------------------- */
++
++static int camsv_runtime_suspend(struct device *dev)
++{
++	struct mt6897_camsv *sv = dev_get_drvdata(dev);
++	unsigned int i = sv->pds->num_pds;
++
++	clk_bulk_disable_unprepare(ARRAY_SIZE(sv->clks), sv->clks);
++	while (i--)
++		pm_runtime_put_sync(sv->pds->pd_devs[i]);
++	mt6897_vcp_stop(sv->vcp);
++	return 0;
++}
++
++/*
++ * The coprocessor first, then the power domains, then the clocks, some of
++ * which are gates inside CAM_MAIN. The driver core resumes this device on its
++ * own as well, when the video node is added, so the whole order lives here.
++ */
++static int camsv_runtime_resume(struct device *dev)
++{
++	struct mt6897_camsv *sv = dev_get_drvdata(dev);
++	unsigned int i;
++	int ret;
++
++	ret = mt6897_vcp_start(sv->vcp);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < sv->pds->num_pds; i++) {
++		ret = pm_runtime_resume_and_get(sv->pds->pd_devs[i]);
++		if (ret)
++			goto err_pds;
++	}
++
++	ret = clk_bulk_prepare_enable(ARRAY_SIZE(sv->clks), sv->clks);
++	if (ret)
++		goto err_pds;
++	return 0;
++
++err_pds:
++	while (i--)
++		pm_runtime_put_sync(sv->pds->pd_devs[i]);
++	mt6897_vcp_stop(sv->vcp);
++	return ret;
++}
++
++/*
++ * Stopping a stream for system sleep and starting it again afterwards is not
++ * done yet, and powering the engine down under a running stream would leave
++ * its interrupts reading registers that do not answer. So refuse to sleep
++ * while streaming.
++ */
++static int camsv_suspend(struct device *dev)
++{
++	struct mt6897_camsv *sv = dev_get_drvdata(dev);
++
++	if (vb2_is_streaming(&sv->queue)) {
++		dev_warn(dev, "streaming, so not suspending\n");
++		return -EBUSY;
++	}
++	return 0;
++}
++
++static const struct dev_pm_ops camsv_pm_ops = {
++	SYSTEM_SLEEP_PM_OPS(camsv_suspend, NULL)
++	RUNTIME_PM_OPS(camsv_runtime_suspend, camsv_runtime_resume, NULL)
++};
++
++static int camsv_init_video(struct mt6897_camsv *sv)
++{
++	struct video_device *vdev = &sv->vdev;
++	struct vb2_queue *q = &sv->queue;
++	int ret;
++
++	sv->fmt.pixelformat = camsv_formats[0].fourcc;
++	sv->fmt.width = CAMSV_DEF_WIDTH;
++	sv->fmt.height = CAMSV_DEF_HEIGHT;
++	camsv_try_fmt(&sv->fmt);
++
++	q->type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++	q->io_modes = VB2_MMAP | VB2_DMABUF;
++	q->drv_priv = sv;
++	q->buf_struct_size = sizeof(struct camsv_buffer);
++	q->ops = &camsv_vb2_ops;
++	q->mem_ops = &vb2_dma_contig_memops;
++	q->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_MONOTONIC |
++			     V4L2_BUF_FLAG_TSTAMP_SRC_SOE;
++	q->min_queued_buffers = 1;
++	q->lock = &sv->lock;
++	q->dev = sv->dev;
++	ret = vb2_queue_init(q);
++	if (ret)
++		return ret;
++
++	strscpy(vdev->name, "camsv1", sizeof(vdev->name));
++	vdev->fops = &camsv_fops;
++	vdev->ioctl_ops = &camsv_ioctl_ops;
++	vdev->release = video_device_release_empty;
++	vdev->lock = &sv->lock;
++	vdev->queue = q;
++	vdev->v4l2_dev = &sv->v4l2_dev;
++	vdev->vfl_dir = VFL_DIR_RX;
++	vdev->device_caps = V4L2_CAP_VIDEO_CAPTURE | V4L2_CAP_STREAMING |
++			    V4L2_CAP_IO_MC;
++	vdev->entity.ops = &camsv_entity_ops;
++	video_set_drvdata(vdev, sv);
++
++	sv->pad.flags = MEDIA_PAD_FL_SINK | MEDIA_PAD_FL_MUST_CONNECT;
++	ret = media_entity_pads_init(&vdev->entity, 1, &sv->pad);
++	if (ret)
++		return ret;
++
++	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
++	if (ret)
++		media_entity_cleanup(&vdev->entity);
++	return ret;
++}
++
++static int camsv_probe(struct platform_device *pdev)
++{
++	static const struct dev_pm_domain_attach_data pd_data = {
++		.pd_names = camsv_pd_names,
++		.num_pd_names = ARRAY_SIZE(camsv_pd_names),
++		.pd_flags = PD_FLAG_NO_DEV_LINK,
++	};
++	struct device *dev = &pdev->dev;
++	struct mt6897_camsv *sv;
++	unsigned int i;
++	int ret;
++
++	sv = devm_kzalloc(dev, sizeof(*sv), GFP_KERNEL);
++	if (!sv)
++		return -ENOMEM;
++	sv->dev = dev;
++	platform_set_drvdata(pdev, sv);
++	spin_lock_init(&sv->irqlock);
++	INIT_LIST_HEAD(&sv->queued);
++	INIT_LIST_HEAD(&sv->inflight);
++
++	sv->base = devm_platform_ioremap_resource_byname(pdev, "base");
++	if (IS_ERR(sv->base))
++		return PTR_ERR(sv->base);
++	sv->inner = devm_platform_ioremap_resource_byname(pdev, "inner");
++	if (IS_ERR(sv->inner))
++		return PTR_ERR(sv->inner);
++	sv->dma = devm_platform_ioremap_resource_byname(pdev, "dma");
++	if (IS_ERR(sv->dma))
++		return PTR_ERR(sv->dma);
++	sv->cq = devm_platform_ioremap_resource_byname(pdev, "cq");
++	if (IS_ERR(sv->cq))
++		return PTR_ERR(sv->cq);
++
++	sv->camsys = syscon_regmap_lookup_by_phandle(dev->of_node,
++						     "mediatek,camsys");
++	if (IS_ERR(sv->camsys))
++		return dev_err_probe(dev, PTR_ERR(sv->camsys),
++				     "getting the camera system failed\n");
++
++	for (i = 0; i < ARRAY_SIZE(sv->clks); i++)
++		sv->clks[i].id = camsv_clk_names[i];
++	ret = devm_clk_bulk_get(dev, ARRAY_SIZE(sv->clks), sv->clks);
++	if (ret)
++		return dev_err_probe(dev, ret, "getting the clocks failed\n");
++
++	sv->vcp = mt6897_vcp_get(dev);
++	if (IS_ERR(sv->vcp))
++		return dev_err_probe(dev, PTR_ERR(sv->vcp),
++				     "getting the video coprocessor failed\n");
++
++	ret = devm_pm_domain_attach_list(dev, &pd_data, &sv->pds);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "attaching the power domains failed\n");
++	if (ret != ARRAY_SIZE(camsv_pd_names))
++		return dev_err_probe(dev, -ENODEV, "found %d of %zu power domains\n",
++				     ret, ARRAY_SIZE(camsv_pd_names));
++	/* System sleep leaves the domains to the runtime PM callbacks */
++	for (i = 0; i < sv->pds->num_pds; i++)
++		dev_pm_syscore_device(sv->pds->pd_devs[i], true);
++
++	/* the lines stay off while the engine is off: it cannot be read then */
++	for (i = 0; i < ARRAY_SIZE(sv->irqs); i++) {
++		sv->irqs[i] = platform_get_irq_byname(pdev, camsv_irq_names[i]);
++		if (sv->irqs[i] < 0)
++			return sv->irqs[i];
++		ret = devm_request_irq(dev, sv->irqs[i], camsv_irq,
++				       IRQF_NO_AUTOEN, dev_name(dev), sv);
++		if (ret)
++			return dev_err_probe(dev, ret, "requesting the %s interrupt failed\n",
++					     camsv_irq_names[i]);
++	}
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(34));
++	if (ret)
++		return dev_err_probe(dev, ret, "setting the DMA mask failed\n");
++
++	ret = devm_mutex_init(dev, &sv->lock);
++	if (ret)
++		return ret;
++
++	ret = devm_pm_runtime_enable(dev);
++	if (ret)
++		return ret;
++
++	sv->mdev.dev = dev;
++	strscpy(sv->mdev.model, "MediaTek MT6897 camsv", sizeof(sv->mdev.model));
++	media_device_init(&sv->mdev);
++	sv->v4l2_dev.mdev = &sv->mdev;
++	ret = v4l2_device_register(dev, &sv->v4l2_dev);
++	if (ret)
++		goto err_mdev;
++
++	ret = camsv_init_video(sv);
++	if (ret)
++		goto err_v4l2;
++
++	v4l2_async_nf_init(&sv->notifier, &sv->v4l2_dev);
++	sv->notifier.ops = &camsv_notify_ops;
++	ret = camsv_parse_endpoint(sv);
++	if (ret)
++		goto err_nf;
++	ret = v4l2_async_nf_register(&sv->notifier);
++	if (ret)
++		goto err_nf;
++
++	dev_info(dev, "camsv1 on cam-mux 0\n");
++	return 0;
++
++err_nf:
++	v4l2_async_nf_cleanup(&sv->notifier);
++	vb2_video_unregister_device(&sv->vdev);
++	media_entity_cleanup(&sv->vdev.entity);
++err_v4l2:
++	v4l2_device_unregister(&sv->v4l2_dev);
++err_mdev:
++	media_device_cleanup(&sv->mdev);
++	return ret;
++}
++
++static void camsv_remove(struct platform_device *pdev)
++{
++	struct mt6897_camsv *sv = platform_get_drvdata(pdev);
++
++	v4l2_async_nf_unregister(&sv->notifier);
++	v4l2_async_nf_cleanup(&sv->notifier);
++	media_device_unregister(&sv->mdev);
++	vb2_video_unregister_device(&sv->vdev);
++	media_entity_cleanup(&sv->vdev.entity);
++	v4l2_device_unregister(&sv->v4l2_dev);
++	media_device_cleanup(&sv->mdev);
++}
++
++static const struct of_device_id camsv_of_match[] = {
++	{ .compatible = "mediatek,mt6897-camsv" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, camsv_of_match);
++
++static struct platform_driver camsv_driver = {
++	.probe = camsv_probe,
++	.remove = camsv_remove,
++	.driver = {
++		.name = CAMSV_DRV_NAME,
++		.of_match_table = camsv_of_match,
++		.pm = pm_ptr(&camsv_pm_ops),
++	},
++};
++module_platform_driver(camsv_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6897 camsv raw capture");
++MODULE_LICENSE("GPL");
