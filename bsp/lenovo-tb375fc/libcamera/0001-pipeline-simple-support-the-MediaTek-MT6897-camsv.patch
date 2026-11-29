@@ -1,0 +1,19 @@
+From: buntOS contributors
+Subject: [PATCH] pipeline: simple: Support the MediaTek MT6897 camsv
+
+camsv is the raw capture engine of the MediaTek MT6897. Its driver,
+mt6897-camsv, owns the media device: the sensor interface (seninf) is a
+subdevice between the sensor and the camsv video node, which writes the Bayer
+frames as they arrive in MIPI CSI-2 packed RAW10. There is no ISP on this
+path, so enable the software ISP for it.
+---
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -261,6 +261,7 @@
+ 	{ "intel-ipu6", {}, true },
+ 	{ "intel-ipu7", {}, true },
+ 	{ "j721e-csi2rx", {}, true },
++	{ "mt6897-camsv", {}, true },
+ 	{ "mtk-seninf", { { "mtk-mdp", 3 } }, false },
+ 	{ "mxc-isi", {}, false },
+ 	{ "qcom-camss", {}, true },
