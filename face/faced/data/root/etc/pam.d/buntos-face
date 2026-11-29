@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 얼굴 확인 서비스(buntos-faced, face/faced/src/pam.rs)가 얼굴을 등록하거나 지우기 전에 로그인 암호를 확인한다.
+# 서비스는 root로 돌아 pam_unix가 shadow를 바로 읽는다. common-auth를 쓰지 않는다: 나중에 common-auth에 얼굴
+# 모듈이 들어가도 얼굴로 얼굴을 등록할 수 없게 한다(ADR-016)
+
+#%PAM-1.0
+auth     required pam_unix.so
+account  required pam_unix.so

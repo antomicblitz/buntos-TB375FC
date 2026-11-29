@@ -266,9 +266,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bunt-face-glyph"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+]
+
+[[package]]
 name = "bunt-greeter"
 version = "0.1.0"
 dependencies = [
+ "bunt-face-glyph",
  "bunt-i18n",
  "bunt-keyboard",
  "bunt-sound",
@@ -316,6 +324,7 @@ name = "bunt-settings"
 version = "0.1.0"
 dependencies = [
  "bunt-access",
+ "bunt-face-glyph",
  "bunt-i18n",
  "bunt-sound",
  "gio-unix",
@@ -327,6 +336,7 @@ name = "bunt-shell"
 version = "0.1.0"
 dependencies = [
  "bunt-access",
+ "bunt-face-glyph",
  "bunt-i18n",
  "bunt-keyboard",
  "bunt-sound",
@@ -348,6 +358,20 @@ version = "0.1.0"
 dependencies = [
  "gio",
  "serde_json",
+]
+
+[[package]]
+name = "buntos-faced"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "blocking",
+ "futures-lite",
+ "libc",
+ "serde",
+ "toml",
+ "zbus",
 ]
 
 [[package]]

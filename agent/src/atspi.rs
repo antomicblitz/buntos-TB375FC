@@ -31,14 +31,15 @@ pub const ROOT: &str = "/org/a11y/atspi/accessible/root";
 pub const AUTH_WINDOW: &str = "bunt-polkit-agent";
 /// 사람만 답하는 셸 창 모두: 관리자 인증 창, Wi-Fi 암호 창(비밀 에이전트), Bluetooth 페어링 창(페어링
 /// 에이전트), 클립보드 기록(모든 앱 패널의 클립보드 보기. 에이전트가 읽거나 항목을 골라 앱에 붙이지 못하게 한다),
-/// 메뉴 막대의 AI 제어 창(멈추기·다시 하기. AI가 스스로 멈춤을 풀지 못하게 한다).
-/// 하나였던 인증 창 검사를 이 목록으로 넓혔다
-pub const HUMAN_ONLY_WINDOWS: [&str; 5] = [
+/// 메뉴 막대의 AI 제어 창(멈추기·다시 하기. AI가 스스로 멈춤을 풀지 못하게 한다), 얼굴 인식의 확인 판(sudo처럼
+/// 다른 프로그램이 얼굴을 확인하는 동안 뜬다). 하나였던 인증 창 검사를 이 목록으로 넓혔다
+pub const HUMAN_ONLY_WINDOWS: [&str; 6] = [
     AUTH_WINDOW,
     "bunt-secret-agent",
     "bunt-pairing-agent",
     "bunt-clipboard",
     "bunt-agent-control",
+    "bunt-face-hud",
 ];
 
 /// 사람만 답하는 셸 창의 이름(레이어 이름이나 창의 접근성 이름)인지

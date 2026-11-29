@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "buntos-faced"
+description = "buntOS face recognition service (org.buntos.Face1 on the system bus)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# 가짜 백엔드의 시간표
+async-io = "2"
+# 막히는 PAM 호출을 따로 도는 스레드에서 부른다
+blocking = "1"
+# 등록을 이어 가라는 알림 (ContinueEnroll)
+async-channel = "2"
+# 버스를 떠난 프로세스를 NameOwnerChanged로 안다 (그 프로세스의 일을 그만둔다)
+futures-lite = "2"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+zbus = "5"

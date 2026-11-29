@@ -14,6 +14,8 @@ mod datetime;
 mod default_apps;
 mod desktop_dock;
 mod display;
+// 사용자 및 그룹의 얼굴 인식 묶음 (페이지가 아니다)
+mod face;
 mod keyboard;
 mod language;
 // 모든 앱 패널: 클립보드 기록 (macOS의 Spotlight 설정에 해당)

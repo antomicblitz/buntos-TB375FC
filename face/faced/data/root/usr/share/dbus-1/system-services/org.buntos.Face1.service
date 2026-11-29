@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 시스템 버스의 D-Bus 활성화: 누가 org.buntos.Face1을 부르면 systemd가 buntos-faced.service를 띄운다
+
+[D-BUS Service]
+Name=org.buntos.Face1
+Exec=/bin/false
+User=root
+SystemdService=buntos-faced.service

@@ -1,7 +1,13 @@
-# buntOS 설계 결정 자료 v0.3.13
+# buntOS 설계 결정 자료 v0.3.19
 
 - 작성일: 2026-10-27
 - 변경 이력
+  - v0.3.19 (2026-11-30): ADR-016에 1단계의 진짜 얼굴 결과(등록 한 번, 확인 다섯 번 모두 맞음, 두 번째부터 카메라를 연 뒤 0.64~0.75초)와 사람의 요청으로 먼저 만든 화면을 적었다: 얼굴 확인 서비스(가짜 백엔드), 얼굴 기호, 메뉴 막대의 카메라 표시와 확인 판, 사용자 및 그룹의 얼굴 인식 묶음(사람의 결정), 잠금 화면. 잠금 화면이 PAM 도우미 대신 서비스에 바로 묻게 제안을 바꿨다
+  - v0.3.18 (2026-11-30): ADR-016의 1단계를 시작했다. C++ 시험 도구(`face/probe/`)를 만들었고, 첫날 결과를 적었다: Debian의 OpenCV가 이 기기에서 YuNet·SFace를 돌리고, 시험 무늬로 카메라가 초당 30장을 내며, 카메라 열기부터 첫 프레임까지 약 0.5초다. 1단계 도구를 C++로 정한 사람의 결정, 파이썬 OpenCV의 꾸러미 크기(764 MB), 다른 얼굴 인식 프로젝트(Visage, BioPass)와 선택지 F를 더했다
+  - v0.3.17 (2026-11-30): ADR-016에 사람의 결정을 적었다: 시제품 엔진은 Debian의 OpenCV(YuNet·SFace)다. 두 엔진을 견준 사실(Debian 소스의 두 기능, LFW 정확도, ARM 속도표, Howdy의 엔진도 OpenCV를 쓰는 것, Howdy 꾸러미가 설치할 때 dlib을 빌드하는 것)과 까닭, Howdy에서 가져올 손질을 더했다
+  - v0.3.16 (2026-11-30): ADR-016의 단계 0(TB375FC 앞 카메라)을 마쳤다. libcamera로 1632×1224를 초당 30장 받고 자동 노출과 화이트 밸런스가 돈다. 1단계부터의 계획을 구체화했다: 시제품 엔진을 Debian의 OpenCV(YuNet·SFace)로 바꾸자는 제안, 시험 도구와 통과 기준, 2단계 이후의 작업, 사람이 정할 것
+  - v0.3.15 (2026-11-26): ADR-016에 사람의 결정을 적었다. 적외선 카메라는 권장이고, 시제품은 TB375FC의 앞 카메라(SmartSens SC820CS, 적외선 없음)로 먼저 해 본다. 그 카메라는 포팅부터 해야 해서 단계 0으로 더했다
+  - v0.3.14 (2026-11-26): 얼굴 인식 잠금 해제 제안(ADR-016)을 더했다. fprintd 꼴의 얼굴 확인 서비스와 얇은 PAM 모듈로 Howdy의 엔진을 쓰고 화면은 buntOS가 그리는 안, Howdy를 PAM에 바로 넣지 않는 까닭, 맥의 생체 인증 규칙, 시제품에서 잴 것과 사람이 정할 것을 적었다
   - v0.3.13 (2026-11-05): apt 보호 결정(ADR-015)을 더했다. 자체 컴포넌트가 쓰는 라이브러리를 꾸러미 의존성으로 잡아 apt가 지우지 못하게 하고, 데스크톱 이미지는 커널을 고정하지 않는다
   - v0.3.12 (2026-11-04): ADR-011에 EL2 판정과 사람의 결정을 적었다. TB375FC는 EL1로 시작해 KVM을 쓸 수 없지만, 일반 개발 환경에는 충분해 기기를 바꾸지 않고 그대로 진행한다
   - v0.3.11 (2026-11-03): 앱 설치 결정(ADR-014)을 더했다. 설치 파일은 자체 앱 패키지 매니저(bunt-packages)가, 앱 찾기는 GNOME Software와 Flathub가 맡는다
@@ -55,6 +61,7 @@
 | ADR-001 | 시스템 앱 툴킷 GTK4 vs Qt6 | GTK4(libadwaita 미사용). 도전자는 Qt6 QML | Phase 1 |
 | ADR-003 | FEX-Emu vs box64 | box64(Debian 패키지 존재). FEX와 벤치마크 비교 | Phase 5 |
 | ADR-005 | UI 폰트 | Pretendard(UI) + Noto CJK(폴백·고정폭). 둘 다 OFL이라 공개 배포에 문제없음. 지금 정해도 비용이 거의 없음 | Phase 4 (조기 결정 가능) |
+| ADR-016 | 얼굴 인식 잠금 해제 | fprintd 꼴의 얼굴 확인 서비스(root, D-Bus)와 얇은 PAM 모듈, 처음 엔진은 Howdy의 dlib 비교. 화면(잠금 화면, 설정)은 buntOS가 그린다. 첫 로그인과 재시동 뒤에는 암호 | 단계 0(TB375FC 앞 카메라)은 2026-11-30에 마쳤다. 같은 날 1단계에서 진짜 얼굴로 등록과 확인이 돌았고, 사람의 요청으로 화면(설정, 잠금 화면, 메뉴 막대)과 가짜 백엔드의 서비스를 먼저 만들었다. 카메라 백엔드와 PAM 모듈이 남았다 |
 
 ### 0.3 공개 전 필수 작업
 
@@ -536,6 +543,222 @@ v0.3.9: ADR-013으로 이 결정은 태블릿 라인(포크 `buntos-TB375FC`)의
 
 > 결정 기록: ☐ A  ☐ B / 고정폭:
 
+### ADR-016. 얼굴 인식 잠금 해제: 얼굴 확인 서비스 + buntOS 화면 (제안)
+
+**요청과 범위**
+- 사람의 물음과 요청(2026-11-26): 맥에서 카메라로 얼굴을 알아보고 잠금을 푸는 프로젝트들을 본 뒤, Linux의 Howdy 화면을 맥의 Face ID처럼 고칠 수 있는지 묻고 설계안을 쓰라고 했다.
+- 범위: 잠금 화면 풀기, 터미널의 sudo, 관리자 인증 창(polkit, 사람이 정한다). 켠 뒤나 로그아웃한 뒤의 첫 로그인, 키링, 디스크 암호는 범위 밖이다. 그때는 암호를 받는다.
+
+**사실관계: Howdy**
+- **[확인 S47]** Howdy(boltgolt/howdy, MIT, 3.0.2가 2026-11-17)는 PAM 모듈(C++), 얼굴 비교 스크립트(`compare.py`, Python과 dlib), 카메라 읽기(V4L2, ffmpeg, OpenCV), 덧확인(rubberstamps: 키 누르기, 끄덕이기), `howdy-gtk`(GTK3 Glade 설정 앱과 인증 중 상태 창)로 되어 있다. README는 적외선 발광기가 있는 카메라(Windows Hello형)를 전제한다. 또 암호만큼 안전하지 않아 닮은 사람이나 잘 뽑은 사진에 속을 수 있으니 유일한 인증 수단으로 쓰지 말라고 적는다.
+- **[확인 S47]** 상태 창(`howdy-gtk/src/authsticky.py`)은 화면 위쪽에 자리를 잡으려고 `GDK_BACKEND=x11,*`로 X11을 먼저 고른다(주석: Wayland는 창이 스스로 자리를 정하게 두지 않는다). XWayland가 없는 buntOS([앱 개발 안내](../dev/app-development.md))에서는 Wayland로 넘어가 자리를 잡지 못한 보통 창으로 뜬다. `compare.py`는 `howdy-gtk --start-auth-ui`가 없으면 그냥 넘어간다.
+- **[확인 S47]** PAM 모듈이 대화로 보내는 것:
+  - 시작 알림 "Attempting facial authentication"(`PAM_TEXT_INFO`)은 `detection_notice`가 켜졌을 때만 간다. 코드의 기본값은 켜짐이지만 함께 나오는 `config.ini`는 끈다
+  - 성공은 "Identified face as {사용자}"(`PAM_TEXT_INFO`), 실패는 "Failure, timeout reached", "Face detection image too dark", "Unknown error: N"(`PAM_ERROR_MSG`)이다. 얼굴 모델이 없을 때, 중단될 때, 카메라 장치가 맞지 않을 때, 시그널로 끝날 때는 시스템 기록에만 남기고 아무 문장도 보내지 않는다
+  - 문장은 gettext로 번역할 수 있게 표시돼 있지만 3.0.2에는 번역이 없다(`pam/po/LINGUAS`가 비어 있다)
+  - 설정 파일의 기본값은 제한 시간 4초, 어두운 프레임 문턱 60, 확신 3.5다. 실패하거나 성공한 얼굴을 사진으로 남기는 `snapshots`는 기본이 꺼져 있다
+- **[확인 S47]** 얼굴과 암호를 함께 받는 `workaround`: 이 모듈이 암호도 묻는 것은 `workaround`가 off가 아닐 때뿐이다. off면 얼굴을 먼저 보고, 실패하면 다음 PAM 모듈(암호)로 넘어간다. input은 암호 물음을 함께 띄우고 얼굴이 맞으면 `/dev/uinput`으로 Enter를 보낸다. native는 PAM 수준에서 물음을 끊는데, 설정 파일은 불안정할 수 있다고 적고 코드는 스레드를 강제로 취소한다. 설정이 없을 때 코드의 기본값은 input, 설정 파일의 값은 off다.
+- **[확인 S47]** PAM 모듈은 PAM을 부른 프로세스 안에서 `setlocale(LC_ALL, "")`를 부르고, `compare.py`를 `posix_spawnp`로 그 프로세스의 사용자로 띄운다(인자는 `python compare.py <사용자>`, 환경 변수는 상태 창과 로캘에 필요한 것만). 사용자로 도는 Python은 사용자의 site-packages를 읽는다.
+- **[확인 S47]** 얼굴 모델은 `/etc/howdy/models/<사용자>.dat`(JSON, dlib 128차원 인코딩 목록)이고 `howdy add`가 쓴다. `howdy` 명령은 root로만 돈다.
+- **[확인 S47]** Howdy의 Debian 꾸러미는 PAM 설정 파일을 넣고(`install_pam_config=true`, `Default: yes`, `Auth-Type: Primary`), 설치 뒤 `pam-auth-update --package`를 부른다. 그러면 `pam_howdy`가 `common-auth`에 들어가 로그인 화면과 잠금 화면의 암호 길에도 끼어든다.
+- **[확인 S48]** Howdy가 쓰는 dlib 모델 셋(얼굴 찾기 MMOD, 5점 랜드마크, ResNet 인코더)은 dlib-models 저장소(CC0-1.0)에 있다. 인코더는 FaceScrub·VGG 등에서 모은 약 300만 장으로 학습됐다.
+- **[확인 S54]** Debian: forky와 sid의 dlib은 20.0+dfsg-2다. 어느 판에도 `howdy`와 `python3-dlib` 꾸러미가 없다. `libdlib-data`(trixie 19.24.6)에는 68점 랜드마크 모델 하나만 있고 Howdy의 세 모델은 없다. `python3-opencv`와 `python3-numpy`는 있다.
+- **[확인 S49]** OpenCV Zoo의 얼굴 찾기 모델 YuNet은 MIT, 얼굴 인식 모델 SFace는 Apache-2.0이다.
+
+**사실관계: 인증의 길**
+- **[확인 S53·S54]** forky의 polkit은 128이다. 루트로 도는 소켓 활성화 도우미(`polkit-agent-helper@.service`)는 `PrivateDevices=yes`, `DevicePolicy=closed`, `ProtectHome=yes`, `MemoryDenyWriteExecute=yes`로 갇혀 있어 카메라 장치를 볼 수 없다. 도우미는 PAM 서비스 `polkit-1`만 쓰고, 어떤 동작을 허락하는 중인지 PAM 쪽에 알리지 않는다. buntOS의 관리자 인증 창은 이 소켓 도우미를 먼저 쓴다(`shell/src/polkit_agent.rs`).
+- **[확인 S55]** fprintd(지문, forky에 1.94.5)는 같은 일을 root로 도는 D-Bus 서비스로 푼다. 장치와 등록 정보는 서비스가 쥐고, PAM 모듈(`pam_fprintd`)은 시스템 버스로 서비스에 확인을 맡긴다.
+- **[확인]** buntOS의 인증 화면(이 저장소):
+  - 로그인 화면은 greetd를 거쳐 PAM 메시지를 받고 정보·오류 문장을 메모로 모은다(`greeter/src/greetd.rs`)
+  - 잠금 화면은 사용자로 돌며, 암호를 입력한 뒤에야 PAM 서비스 `bunt-lock`(`common-auth`)을 부른다. PAM은 화면 프로세스의 일꾼 스레드에서 돌고, 정보·오류 문장은 버린다(`greeter/src/lock/pam.rs`)
+  - 관리자 인증 창은 polkit 도우미가 내는 줄(물음, 정보, 오류, 성공, 실패)을 받는다
+- **[확인 S50·S51]** Apple은 생체 인증이 암호를 대신하지 않는다고 적는다.
+  - 암호를 받는 때: 켜거나 재시동한 뒤, 로그아웃한 뒤(맥), 48시간 넘게 풀지 않았을 때, 암호를 156시간 쓰지 않았고 생체로 4시간 풀지 않았을 때, 원격 잠금 뒤, 다섯 번 실패한 뒤
+  - 늘 암호인 일: 소프트웨어 업데이트, 기기 지우기, 암호 설정, 구성 프로필, 맥의 개인정보 보호 및 보안 패널, FileVault가 켜진 맥의 사용자 및 그룹 패널
+  - 맥은 암호로 한 번 로그인해야 Touch ID로 잠금 해제·로그인·사용자 전환을 쓸 수 있고, 잠자기에서 깰 때마다 생체 확인이나 암호를 받는다
+- **[확인 S52]** 맥의 카메라 얼굴 잠금 해제 앱(Glance, FaceMac)은 로그인 창에 끼어들 공식 통로가 없어 저장해 둔 로그인 암호를 손쉬운 사용 권한으로 대신 입력하고, 둘 다 편의 기능이라고 밝힌다(Glance는 깊이 센서가 없는 것을 까닭으로 든다). Linux에서는 PAM이 공식 통로라 이 우회가 필요 없다.
+- **[확인]** TB375FC는 카메라가 포팅 범위 밖이었다(포크 `docs/tb375fc/DESIGN.md` 5절). 2026-11-26 기기에서 전원을 넣고 읽어 보니 앞 카메라는 SmartSens SC820CS였다(I2C 9번 버스의 0x36, 칩 ID 0xD154, 적외선 없음). 본가에는 이 센서의 드라이버도, MT6897의 seninf·camsv 캡처 드라이버도 없다.
+
+**단계 0 결과: TB375FC 앞 카메라 (2026-11-30, 포크 `docs/tb375fc/camera.md` 5.1~5.5절)**
+- **[실측]** 커널에 SC820CS 센서, seninf(CSI-2 수신), camsv(원시 캡처) 드라이버를 더했다. camsv의 비디오 노드가 MIPI 묶음 RAW10을 내고, 미디어 장치는 camsv 드라이버가 갖는다.
+- **[실측]** 사용자 공간은 Debian의 libcamera 0.7.2에 simple 파이프라인 항목과 SC820CS 센서 도우미를 얹은 BSP 꾸러미 `buntos-libcamera`다. 소프트 ISP가 GPU(Mali-G615, Mesa)로 디베이어한다.
+- **[실측]** 1632×1224를 초당 30장 빠짐 없이 받는다. 자동 노출은 약 3초에 진동 없이 자리 잡고, 화이트 밸런스는 세 번째 프레임에 자리 잡는다. 사람이 사진을 보고 밝기와 색이 실제와 비슷하다고 했다. 3264×2448은 일부 프레임을 건너뛴다.
+- **[미확인]** 카메라를 켜는 데 걸리는 시간(VCP 펌웨어 부팅, 전원 도메인, 센서 스트림, 소프트 ISP의 EGL 준비). 1단계에서 잰다.
+- 남은 일(포크): 기기에 꾸러미를 까는 일(루트 공간이 모자라 apt 보호가 막았다), 센서의 회전 값(얼굴 찾기는 바로 선 얼굴을 전제한다)과 화소 크기. 둘 다 순정 안드로이드의 카메라 정보(`dumpsys media.camera`)로 읽을 수 있다.
+
+**사실관계: 시제품 엔진의 후보**
+- **[확인]** forky의 apt 목록(2026-11-30)에 `python3-opencv` 4.10.0, `python3-libcamera` 0.7.2, `python3-numpy`가 있다. dlib은 C++ 라이브러리뿐이라(S54), Howdy의 엔진을 쓰려면 dlib 파이썬 바인딩을 우리가 빌드하고 Howdy의 세 모델을 따로 받아야 한다.
+- **[확인 S56]** forky와 sid의 OpenCV 4.10.0+dfsg-9 소스에는 objdetect의 `face.hpp`에 YuNet 얼굴 찾기(`FaceDetectorYN`)와 SFace 인식(`FaceRecognizerSF`)이 파이썬에서 부를 수 있게(`CV_EXPORTS_W`, `CV_WRAP`) 들어 있다: `create`, `detect`, `alignCrop`, `feature`, `match`. 같은 소스가 `python3-opencv`, `libopencv-dnn410`, `libopencv-objdetect410`을 낸다. 모델은 OpenCV Zoo의 두 파일(YuNet MIT, SFace Apache-2.0, S49)이다. 꾸러미의 바이너리에서 실제로 도는지는 1단계 첫날 기기에서 본다 **[미확인]**.
+- **[확인 S57]** OpenCV Zoo의 자료:
+  - YuNet은 WIDER Face 검증 자료에서 AP 0.884(쉬움), 0.866(중간), 0.750(어려움)이다. 학습 방식 때문에 약 10~300화소의 얼굴만 찾아서, 1632×1224 프레임은 줄여서 넣는다. OpenCV 4.x에는 입력 크기가 고정된 `face_detection_yunet_2023mar.onnx`를 쓴다(`2026may`판은 OpenCV 5의 ONNX Runtime 엔진용이다)
+  - SFace는 SFace 손실로 학습한 MobileFaceNet이고, LFW 정확도는 0.9940이다(얼굴 찾기는 YuNet)
+  - CPU 속도표(전처리, 추론, 후처리 한 번): Raspberry Pi 4B(Cortex-A72 1.5 GHz)에서 YuNet(160×120) 6.2 ms, SFace 68.8 ms. Khadas VIM3(Cortex-A73 2.2 GHz)에서 4.6 ms, 55.0 ms. TB375FC의 큰 코어(A715)는 이보다 빠를 것으로 본다 **[추정]**
+- **[확인 S48·S58]** 학습 자료: dlib 인코더는 웹에서 모은 자료(FaceScrub, VGG, 직접 모은 사진)로 학습했고, LFW 정확도는 0.9938이다(README의 "mean error 0.993833"). SFace 논문은 CASIA-WebFace, VGGFace2, MS-Celeb-1M으로 학습한 모델을 재는데, OpenCV Zoo의 모델이 어느 자료로 학습했는지는 Zoo에 적혀 있지 않다. 두 엔진 모두 모델 파일의 라이선스와 별개로 학습 자료의 조건을 안고 간다.
+- **[확인 S47]** Howdy 3.0.2의 엔진:
+  - `compare.py`는 `dlib`과 함께 `cv2`(대비 보정 CLAHE, 히스토그램, 크기 줄이기)를 쓰고, Debian 꾸러미도 `python3-opencv`를 요구한다. Howdy의 엔진은 OpenCV 위에 dlib을 더 얹는 셈이다
+  - 얼굴 찾기의 기본값은 HOG(`dlib.get_frontal_face_detector`, `use_cnn = false`)다. 설정 파일은 CNN이 훨씬 정확하지만 GPU에서 돌려야 쓸 만한 속도가 난다고 적는다. dlib의 GPU 가속은 CUDA라(꾸러미의 `Suggests: nvidia-cuda-dev`) 이 기기에서는 CPU로 돈다
+  - 비교는 128차원 인코딩의 유클리드 거리다. 확신 3.5는 거리가 0.35보다 작으면 맞다는 뜻이다
+  - Debian 꾸러미는 설치할 때 GitHub에서 dlib 19.24.9 소스를 받아 그 기기에서 pip로 빌드하고(그래서 `build-essential`과 `cmake`를 요구한다), 모델 셋도 설치할 때 내려받는다(`debian/postinst`)
+- **[확인]** 우리 camsv 노드(포크 패치 0253)는 10비트 묶음 Bayer(`SBGGR10P` 등)만 내고, 노출과 화이트 밸런스는 libcamera의 소프트 ISP가 맞춘다. 그래서 Howdy의 카메라 읽기(OpenCV, ffmpeg, V4L2)와 수동 노출 설정은 그대로 쓸 수 없다. 어느 엔진이든 서비스가 libcamera로 프레임을 받는다.
+- **[확인]** 꾸러미 크기(2026-11-30, TB375FC에서 apt로 설치를 흉내만 내고, 이미지의 스냅숏에서 쟀다):
+  - `python3-opencv`(와 `python3-libcamera`)는 새 꾸러미 121개, 디스크 764 MB를 더 쓴다. 파이썬 바인딩 하나가 모든 모듈에 링크돼 있어, 3D 시각화 모듈(viz)이 VTK(328 MiB)를, 이미지 읽기 모듈(imgcodecs)이 GDAL을 끌어오고 AMD GPU용 ROCm(UCX를 거쳐)까지 딸려 온다
+  - C++ 라이브러리만(core, flann, imgproc, features2d, calib3d, dnn, objdetect와 BLAS, LAPACK, TBB, hwloc) 쓰면 14개이고, 이미지의 스냅숏에서 6.9 MiB를 받아 24.4 MiB로 풀린다. 빌드 컨테이너의 개발 꾸러미는 173개, 103 MiB다
+- **[추정]** YuNet·SFace는 선택지 D의 모델과 같아서, 1단계의 결과와 등록해 둔 얼굴 특징을 D(자체 엔진)로 옮길 때 그대로 쓴다. Howdy는 규칙, 화면, 손질의 참고로만 남는다.
+
+**사실관계: 다른 얼굴 인식 프로젝트 (2026-11-30 조사. 11-26에는 Howdy만 봤다)**
+- **[확인 S59]** Visage(sovren-software/visage, MIT, Rust, v0.5.1, 2026-11-16 갱신):
+  - 구조: root 데몬 `visaged`가 카메라를 쥐고, 얇은 `pam_visage`가 시스템 D-Bus로 확인을 맡긴다. ONNX Runtime으로 SCRFD(찾기)와 ArcFace(인식)를 돌린다
+  - 갖춘 것: 실패가 거듭되면 잠그기, systemd 하드닝, sudo와 잠금 화면 연동, 잠자기와 깨기
+  - 카메라는 V4L2로만 읽는다(YUYV, GREY, Y16)
+  - 자체 측정은 확인 한 번에 중앙값 2,273 ms(CPU)이고, 자체 위조 시험에서 휴대폰 화면의 사진이 통과했다고 적는다
+- **[확인 S61]** Visage의 모델은 InsightFace의 buffalo_l(`det_10g.onnx`, `w600k_r50.onnx`)이다. InsightFace는 코드는 MIT지만, 학습 자료와 그 자료로 학습한 모델은 비상업 연구용으로만 허락한다. 그래서 buntOS는 이 모델을 넣어 배포할 수 없다.
+- **[확인 S60]** BioPass(phucvinh57/biopass, MIT, C++, 2026-11-29 갱신): 얼굴과 지문, AI 모델과 적외선으로 위조 가리기, polkit, 얼굴로 로그인한 뒤 TPM에 봉인한 암호로 키링 열기, Tauri 설정 앱. 모델은 YOLO-Face(GPL-3.0)와 EdgeFace(라이선스 표기를 GitHub가 읽지 못한다)다.
+- **[확인 S62]** 그 밖: pam-face-authentication(2008·2009년 GSoC, 지금 관리되는 저장소를 찾지 못했다), Deepin 20.5(2022, 잠금 화면·로그인·앱 인증, 언론 보도로 확인), pam-face(2019년 이후 멈춤), face_unlock_linux(2021), howrs·FaceGate(Rust), gaze, pam_sauron(Intel RealSense 깊이 카메라).
+- **[확인 S63]** Apple의 Face ID는 TrueDepth 카메라가 보이지 않는 점 수천 개로 얼굴의 깊이 지도를 만든다. 남이 풀 확률은 100만분의 1 아래이고, 다섯 번 실패하면 암호를 받는다.
+
+**선택지**
+
+| 선택지 | 좋은 점 | 나쁜 점 | 판단 |
+|---|---|---|---|
+| A. Howdy의 PAM 모듈을 각 PAM 서비스에 넣고 화면만 buntOS가 그린다 | 가장 빨리 돈다 | 관리자 인증 창의 도우미는 카메라를 못 본다. 모듈이 상태를 지키지 않아 Apple식 제한(재시동, 48시간, 다섯 번)과 등록 보호를 걸 곳이 없다. 사용자로 도는 잠금 화면 안에서 Python이 사용자 site-packages를 읽어 결과를 꾸밀 수 있다. 암호가 먼저 맞아도 카메라가 남고, `setlocale`이 화면 프로세스의 다른 스레드와 부딪힌다 | 제외 |
+| B. Howdy를 그대로(howdy-gtk와 Debian 꾸러미 포함) 넣는다 | 일이 가장 적다 | A의 문제에 더해 상태 창이 자리를 못 잡고, 꾸러미가 `common-auth`에 넣는다 | 제외 |
+| C. fprintd 꼴의 얼굴 확인 서비스(root, D-Bus)와 얇은 PAM 모듈. 처음 엔진은 서비스 안에서 돌린다: OpenCV의 YuNet·SFace(2026-11-30 결정. 처음 제안은 Howdy의 dlib 비교) | 카메라, 모델, 제한, 등록 보호를 한 곳에서 지킨다. 엔진을 끊을 수 있고 사용자 환경을 타지 않는다. 상태를 신호로 낸다. 관리자 창의 도우미도 장치 없이 D-Bus로 붙는다 **[추정]** | 서비스와 PAM 모듈을 만들어야 한다 | **제안** |
+| D. C의 엔진을 자체 엔진(Rust, YuNet·SFace ONNX)으로 | Python과 OpenCV가 없다. C와 같은 모델이라 등록한 얼굴 특징을 그대로 쓴다 **[추정]** | 살아 있는 얼굴인지 가리는 판정과 보안 검토를 모두 우리가 해야 한다 | C의 시제품 뒤 다시 본다 |
+| E. 만들지 않는다 | 공격 면이 늘지 않는다 | 맥의 Touch ID처럼 빨리 푸는 길이 없다 | — |
+| F. Visage를 바탕으로 libcamera와 YuNet·SFace를 더해 업스트림에 내고, 화면과 규칙은 buntOS가 그 D-Bus API 위에 얹는다(2026-11-30에 더했다) | 데몬, PAM, 하드닝, 실패 잠금이 이미 있다. Rust다 | 모델을 바꾸고 libcamera 길을 더해야 한다. 젊은 외부 프로젝트(v0.5)에 기댄다. 부팅 뒤·48시간 규칙과 화면에 낼 상태 신호가 있는지는 아직 보지 않았다 | 1단계 뒤, 2단계 전에 C와 견준다 |
+
+**제안 (2026-11-26, 사람의 결정과 시제품 측정 전)**
+- 이름과 그림: "Face ID"(Apple 상표)라는 이름과 Apple의 기호·애니메이션은 쓰지 않는다. 이름은 "얼굴 인식"(가칭)이고 기호는 따로 그린다. 흐름(살피는 동안 움직이는 기호 → 체크 → 실패하면 흔들기)만 맥과 같게 한다.
+- 얼굴 확인 서비스(가칭 `buntos-faced`, root, 시스템 D-Bus):
+  - 카메라를 열고 엔진을 자기 자식 프로세스로 띄운다(끊을 수 있다. 2026-11-30부터 C++ 엔진이고, 처음 제안은 `python -I`였다). 모델은 root만 읽고 쓴다
+  - 규칙을 지킨다. 부팅 뒤 암호로 한 번 풀기 전, 마지막 암호에서 48시간 뒤, 다섯 번 실패한 뒤에는 암호를 받을 때까지 얼굴을 거절한다. 얼굴 사진은 남기지 않는다
+  - 상태를 신호로 낸다: 살피는 중, 얼굴이 없음, 너무 어두움, 성공, 실패
+  - 등록은 서비스가 암호를 직접 확인(암호만 받는 PAM 서비스)한 뒤에만 받는다. polkit을 거치지 않아 얼굴로 새 얼굴을 등록할 수 없다
+- PAM 모듈(가칭 `pam_buntos_face`): 서비스에 확인을 맡긴다(`pam_fprintd`와 같은 꼴). 암호 길이 성공했을 때 서비스에 알리는 자리도 둔다(규칙의 시계를 되돌린다). Howdy의 PAM 모듈, PAM 설정 파일, `pam-auth-update` 등록은 쓰지 않는다.
+- 잠금 화면: 깨우면 작은 도우미 프로세스가 PAM 서비스 `bunt-lock-face`(`auth required pam_buntos_face.so` 한 줄)를 돌린다. 화면은 서비스의 신호로 기호를 움직이고, 암호 칸은 그동안에도 쓴다(`bunt-lock`). 암호가 먼저 맞으면 도우미를 끝내고 서비스에 취소를 보내 카메라를 끈다.
+- sudo: `sudo` PAM 서비스에서 이 모듈을 암호 앞에 둔다. 터미널에는 모듈의 문장이 나온다.
+- 관리자 인증 창: `polkit-1`에 같은 모듈을 앞에 두면 모든 관리자 동작에 얼굴이 쓰인다. 쓸지 사람이 정하고, 쓴다면 소켓 도우미의 샌드박스 안에서 서비스에 붙는지 시제품에서 확인한다.
+- 첫 로그인: 암호만 받는다(로그인 키링도 그때 열린다).
+- 설정: 시스템 설정에 "얼굴 인식과 암호" 페이지(등록, 지우기, 시험, 쓰는 곳 켜고 끄기)를 둔다. `howdy-gtk`는 넣지 않는다.
+- 카메라: 기본은 꺼져 있다. 적외선 카메라에서만 켤지, 일반 카메라를 경고 뒤 허용할지는 사람이 정한다.
+- 꾸러미: ~~dlib 파이썬 바인딩은 foot처럼 이미지 빌드 때 만든다. Howdy의 세 모델은 Debian에 없어 dlib-models(CC0)에서 받아 넣는다.~~ 2026-11-30의 결정으로 Debian의 OpenCV C++ 라이브러리(core, imgproc, objdetect와 그 의존성)와 OpenCV Zoo의 모델 두 파일을 넣는다. 파이썬 바인딩(`python3-opencv`)은 764 MB를 끌어와 쓰지 않는다.
+
+**제안 바꾸기와 결정 (2026-11-30): 시제품 엔진은 OpenCV(YuNet·SFace)**
+- C의 구조(서비스, PAM 모듈, 화면)는 그대로 두고 처음 엔진만 Howdy의 dlib에서 Debian의 OpenCV로 바꾼다. 사람이 같은 날 두 엔진의 장단점을 보고 정했다.
+- 까닭:
+  - C에서는 Howdy의 PAM 모듈, 카메라 읽기, 명령, 설정 앱을 쓰지 않는다. 남는 것은 비교 부분과 모델뿐이라 Howdy가 완성품이라는 장점이 대부분 빠진다
+  - dlib은 Debian에 파이썬 바인딩이 없어 우리가 빌드해야 한다. Howdy의 엔진도 OpenCV를 쓰니 dlib은 그 위에 더 얹힌다
+  - dlib의 기본 얼굴 찾기(HOG)는 정면 얼굴용이고, 더 정확한 CNN은 이 기기에서 CPU로 돈다
+  - dlib 전용 모델(`.dat`)은 D로 옮길 때 다시 등록해야 한다. YuNet·SFace는 ONNX라 D에서도 같은 모델을 쓴다
+  - LFW 정확도는 둘이 같은 수준이고(0.9938, 0.9940), 사진에 속는 문제와 학습 자료의 문제도 같다
+- 잃는 것과 메우는 길:
+  - Howdy가 오래 써 온 손질: 어두운 프레임 거르기(문턱 60), 대비 보정(CLAHE), 회전은 엔진 대신 가져와 넣는다(Howdy는 MIT라 저작권 표시를 남긴다). 덧확인(키 누르기, 끄덕이기)은 살아 있는 얼굴의 판정과 함께 5단계에서 본다
+  - 로그인에 쓰인 실적과 문턱값: 1단계에서 이 카메라로 잰다. OpenCV Zoo 예제의 같은 사람 기준은 이 카메라에 맞춘 값이 아니다
+  - 적외선 영상: Howdy는 적외선 카메라를 전제로 만들어졌지만, SFace가 적외선 영상에서 어떤지는 확인하지 않았다. 5단계에서 다시 본다
+
+**단계**
+0. TB375FC 앞 카메라를 V4L2 장치로 띄운다: 2026-11-30에 마쳤다(위 "단계 0 결과")
+1. 시제품 엔진을 TB375FC에서 잰다(아래)
+2. 얼굴 확인 서비스(`buntos-faced`)와 PAM 모듈(`pam_buntos_face`), 잠금 화면. 서비스는 fprintd처럼 장치를 쥐는 API(쥐기, 확인 시작과 멈춤, 상태 신호)와 규칙(부팅 뒤 첫 풀기, 48시간, 다섯 번 실패)을 지키고, 엔진은 끊을 수 있는 자식 프로세스로 돌린다. 카메라가 켜진 동안 메뉴 막대에 표시를 낸다. VM에는 카메라가 없어서 e2e는 가짜 카메라와 가짜 엔진으로 돈다
+3. sudo와 관리자 인증 창(사람이 정한 뒤). 소켓 도우미의 샌드박스 안에서 시스템 버스로 서비스에 붙는지 먼저 본다
+4. 시스템 설정의 "얼굴 인식과 암호" 페이지: 등록(암호를 먼저 확인), 지우기, 시험, 쓰는 곳 켜고 끄기
+5. 엔진을 D(Rust, 같은 모델)로 옮길지, 살아 있는 얼굴의 판정, 데스크톱 라인의 적외선 카메라를 다시 본다
+
+**1단계: 시제품 엔진 (TB375FC)**
+- 시험 도구 `buntos-face-probe`(C++, root, 저장소의 `face/probe/`. 2026-11-30에 파이썬에서 바꿨다): 진짜 영상은 `--real`을 줄 때만 받고, 아니면 센서의 시험 무늬를 켜서 검은 프레임만 받는다. libcamera로 1632×1224를 받아 회전을 맞추고, 줄인 프레임에서 YuNet으로 얼굴을 찾고 SFace로 특징을 뽑는다. 어두운 프레임 거르기와 CLAHE는 Howdy의 방식을 가져온다. 등록은 정면 몇 장의 특징을 모으고, 확인은 코사인 유사도로 한다. 결과와 시간만 낸다
+- 사생활: 프레임과 얼굴 사진은 남기지 않는다. 특징은 root만 읽는 파일에 둔다. 시험하는 동안 사람이 앞에 있고, 다른 사람의 얼굴은 그 사람의 동의 없이 찍지 않는다
+- 잴 것과 통과 기준(제안):
+
+| 항목 | 기준 |
+|---|---|
+| 깨운 뒤 풀리기까지(카메라 켜기 포함) | 1.5초 안 |
+| 본인을 거부하는 비율(밝은 방, 어두운 방, 안경) | 시도의 5% 아래 |
+| 사진과 화면 속 영상(휴대폰 화면, 인쇄한 사진) | 속는지 기록한다. 일반 카메라는 속을 것으로 본다 **[추정]** |
+| 엔진의 메모리와 CPU, 카메라가 켜져 있는 시간 | 기록한다 |
+
+- 남의 얼굴을 받아들이는 비율은 시험할 사람이 적어 시제품에서 잴 수 없다. 공개된 얼굴 자료로 따로 재는 것은 D에서 다시 본다
+- 관리자 인증 창의 도우미가 샌드박스 안에서 시스템 버스로 서비스에 붙는지는 3단계에서 잰다
+
+**1단계 첫날 결과 (2026-11-30, TB375FC, 시험 무늬만, 진짜 영상 없음)**
+- **[실측]** Debian의 OpenCV 4.10.0 바이너리가 이 기기에서 YuNet과 SFace를 돌린다(`selftest`):
+  - 모델 읽기 149 ms
+  - 640×480 얼굴 찾기 중앙값 15.6 ms
+  - 맞춰 자르기와 특징 뽑기 23.0 ms, 128차원
+  - 최대 메모리 135 MiB
+- **[실측]** 카메라(센서의 시험 무늬, 90장):
+  - 소프트 ISP가 1632×1224를 XRGB8888로 낸다(RGB888을 청하면 바꾼다). 빠짐 없이 초당 30장이다
+  - 카메라 열기 94 ms(그중 카메라 관리자 시작 74 ms), 켜기 호출 345 ms, 켜기부터 첫 프레임까지 441 ms
+  - 프레임을 줄이고 바꾸는 데 6.4 ms, 얼굴 찾기 16.8 ms
+  - 모든 프레임이 검었고(평균 밝기 0.0), 끝난 뒤 시험 무늬가 꺼졌다
+- **[실측]** OpenCV의 스레드는 기본 8개보다 2개일 때 빠르고 CPU를 덜 쓴다. 도구의 기본값을 2개로 했다.
+  - 카메라 90장: 얼굴 찾기 14.5 ms, 사용자 시간 4.5초(8개일 때 16.8 ms, 11.2초)
+  - `selftest`: 얼굴 찾기 14.1 ms, 맞춰 자르기와 특징 뽑기 18.1 ms, 사용자 시간 1.4초(8개일 때 15.6 ms, 23.0 ms, 4.0초)
+- **[실측]** libcamera는 이 센서의 회전 값을 모른다(0도로 둔다). 얼굴 찾기는 바로 선 얼굴을 전제하므로, 진짜 얼굴로 처음 시험할 때 회전부터 정한다.
+- **[추정]** 1.5초 목표 가운데 카메라 열기부터 첫 프레임까지가 약 0.5초다. 남는 1초 안에 자동 노출이 얼굴을 알아볼 만큼 자리 잡는지가 관건이다(단계 0에서 자동 노출은 약 3초에 자리 잡았다).
+- 남은 일(사람이 앞에 있고 동의할 때): 진짜 얼굴로 등록과 확인, 판정까지의 시간, 본인 거부율(밝은 방, 어두운 방, 안경), 휴대폰 화면과 인쇄한 사진.
+
+**1단계 진짜 얼굴 결과 (2026-11-30, TB375FC, 사람이 앞에 있고 동의했다)**
+- **[실측]** 회전을 주지 않고(0도) 얼굴을 찾았다. 기기를 어떤 방향으로 들었을 때 회전이 필요한지는 따로 보지 않았다.
+- **[실측]** 등록(`enroll --real`): 13장에서 표본 5개를 받아 특징 파일(0600)에 넣었다.
+  - 얼굴 크기 225~241화소, YuNet 점수 0.902~0.928
+  - 표본끼리의 코사인 유사도는 가장 낮은 것이 0.949, 평균 0.968
+  - 가장 밝은 프레임의 평균 밝기 164.6, 어두워 거른 프레임 0
+  - 카메라 열기 80 ms, 켜기 호출 뒤 첫 프레임 415 ms, 최대 메모리 211 MiB
+- **[실측]** 확인(`verify --real`) 다섯 번이 모두 맞았다(문턱 0.363):
+
+| 시도 | 가장 높은 코사인 | 카메라를 열기 시작한 뒤 결정까지 | 얼굴이 있던 프레임 |
+|---|---|---|---|
+| 1 | 0.590 | 3,206 ms | 82장 중 1장 |
+| 2 | 0.865 | 642 ms | 1장 중 1장 |
+| 3 | 0.824 | 752 ms | 4장 중 1장 |
+| 4 | 0.761 | 747 ms | 4장 중 1장 |
+| 5 | 0.780 | 726 ms | 2장 중 1장 |
+
+- **[미확인]** 첫 시도가 늦은 까닭. 82장 가운데 한 장에서만 얼굴을 찾았다. 그때 사람이 어떤 자세였는지 물었고 답을 기다린다. 숫자만으로는 까닭을 정하지 않는다.
+- 두 번째부터는 1.5초 목표 안이다. 본인 거부율(어두운 방, 안경), 휴대폰 화면과 인쇄한 사진은 아직 재지 않았다.
+
+**화면 먼저 (2026-11-30, 사람의 요청)**
+- 사람의 요청: 화면부터 만든다. 카메라가 켜지면 상단 막대에 아이콘으로 알리고, 얼굴 등록은 사용자 및 그룹의 로그인 암호 아래에 둔다. 설정에서 등록, 삭제, 시험이 되어야 하고, 인식률을 높이도록 3개까지 더 등록할 수 있게 한다. 등록할 때 정면을 볼지 고개를 돌릴지 화면이 알린다. 얼굴을 확인할 때의 화면은 iPhone의 Face ID처럼 만든다. 목업을 먼저 띄운다.
+- 목업(디자인 캔버스)을 사람이 보고, 확인 중 기호 가운데의 오르내리는 막대만 빼라고 한 뒤 "이대로 만들어라"고 했다. 목업의 이름은 "얼굴 인식"이었다.
+- 만든 것(DESIGN-SPEC 17장):
+  - 얼굴 확인 서비스 `buntos-faced`(`face/faced/`, Rust, zbus): `org.buntos.Face1`, 규칙(부팅 뒤, 48시간, 다섯 번), 등록과 지우기의 암호 확인(PAM 서비스 `buntos-face`, `pam_unix`만), 카메라는 한 번에 한 일, 일을 시작한 프로세스가 버스를 떠나면 그 일을 그만둔다. 백엔드는 가상 기기의 가짜 백엔드뿐이다
+  - 얼굴 기호 `face/glyph/`(셸, 설정, 잠금 화면이 같이 쓴다)
+  - 셸: 메뉴 막대의 카메라 표시와 메뉴, 확인 판(`bunt-face-hud`, 사람만 답하는 창), 관리자 인증 창의 얼굴 표시
+  - 시스템 설정: 사용자 및 그룹의 얼굴 인식 묶음, 등록 시트(등록 원과 안내), 시험 시트, 지우기 시트
+  - 잠금 화면: 깨우면 확인, 오른쪽 위의 카메라 표시, 암호가 필요한 까닭
+- 제안과 달라진 것:
+  - 설정은 따로 된 "얼굴 인식과 암호" 페이지 대신 사용자 및 그룹의 묶음이다(사람의 요청).
+  - 잠금 화면은 PAM 도우미(`bunt-lock-face`) 대신 서비스에 바로 묻는다(`StartVerify("unlock")`). 까닭: 잠금 화면은 사용자로 돌고, PAM 모듈도 그 사용자의 프로세스 안에서 서비스의 답을 믿는 것뿐이라 믿는 대상이 같다. 세션 잠금은 컴포지터가 띄운 이 프로세스만 풀 수 있어(ext-session-lock-v1), 다른 프로그램이 서비스에 확인을 청해도 잠금은 풀리지 않는다. 도우미 프로세스와 PAM 서비스 파일이 줄고 화면이 신호(살피는 중, 어두움)를 바로 받는다. 잃는 것은 관리자가 PAM 설정으로 잠금 화면의 얼굴 인증을 바꾸는 길이다. 사람이 확인할 것이다.
+  - 잠근 직후에는 얼굴을 보지 않는다. 잠그고 2초가 지난 뒤 사람이 깨우거나 움직이면 한 번 본다(잠근 사람이 아직 앞에 있을 때 바로 풀리지 않게).
+- 시험(2026-11-30): 단위 시험과 clippy(경고 0). 시험 VM에서 가짜 백엔드로 화면을 보며 확인했다:
+  - 등록(위치 맞추기, 정면, 두 바퀴), 추가 모습, 시험, 하나 지우기(틀린 암호 포함), 모두 지우기
+  - 잠금 화면: 깨우면 확인하고 풀린다. 다섯 번 실패하면 암호를 받으라고 한다. 암호로 풀면 다시 얼굴로 풀린다. 암호를 치기 시작하면 확인을 그만둔다
+  - 셸의 확인 판과 관리자 인증 창의 얼굴 표시(SimulateRequest), 메뉴 막대의 카메라 표시와 메뉴
+  - 그 확인에서 고친 것: 등록 시트가 단계마다 커져 단추가 Dock에 가렸다(크기를 고정했다), 모습 칸이 늘어났다, 잠금 화면 안내가 좁게 접혔다, 확인 판의 그림자가 창 가장자리에서 네모나게 잘렸다, busctl처럼 곧 끝나는 도구가 부른 SimulateRequest가 바로 취소됐다
+  - e2e 1·8·5·6·4·7·10·9·11번 통과(전원 꺼짐까지 720초). 가짜 백엔드는 e2e에서 켜지 않으므로 얼굴 흐름은 e2e에 없다
+- 남은 것: 진짜 카메라 백엔드(libcamera와 엔진)와 PAM 모듈(sudo, 관리자 인증, 로그인의 NotePassword)은 2단계다.
+
+**사람이 정할 것**
+1. ~~시제품을 만들지와 시험 기기~~: 2026-11-26에 정했다(TB375FC 앞 카메라)
+2. ~~일반(적외선 없는) 카메라를 허용할지~~: 2026-11-26에 정했다(시제품은 허용, 적외선은 권장)
+3. ~~시제품 엔진~~: 2026-11-30에 정했다(OpenCV의 YuNet·SFace)
+4. ~~이름~~: 2026-11-30에 목업(이름 "얼굴 인식")을 보고 그대로 만들라고 했다
+5. 관리자 인증 창에도 쓸지. 쓰면 모든 관리자 동작이 얼굴로 허락된다
+6. 첫 로그인에도 쓸지. 쓰면 로그인 키링이 열리지 않아 앱이 키링 암호를 다시 묻는다
+7. 일반 카메라가 사진에 속는 것으로 나오면, 쓰는 곳을 잠금 화면으로 줄일지
+8. ~~1단계 도구의 언어~~: 2026-11-30에 정했다(C++, Debian의 OpenCV C++ 라이브러리)
+9. 2단계를 C(직접 만들기)로 할지 F(Visage 바탕)로 할지: 1단계 뒤에 견준다
+
+**권고: C로 시제품.** 엔진은 2026-11-30에 OpenCV로 정했다. 화면, 서비스, PAM 구조는 엔진을 D로 바꿔도 그대로 쓴다.
+
+> 결정 기록: ☑ 시제품 ☐ 하지 않음 / 시험 기기: TB375FC 앞 카메라 / 일반 카메라: ☑ 허용(우선 시제품) ☐ 적외선만 / 시제품 엔진: ☑ OpenCV ☐ Howdy / 1단계 도구: ☑ C++ ☐ 파이썬(OpenCV 직접 빌드) / 2단계: ☐ C ☐ F / 이름: 얼굴 인식(목업 승인) / 관리자 인증: ☐ 얼굴도 ☐ 암호만 / 첫 로그인: ☐ 암호만 ☐ 얼굴도 / 사진에 속을 때: ☐ 잠금 화면만 ☐ 그대로
+
+- 2026-11-26 사람의 결정: 적외선 카메라는 권장이고 필수가 아니다. 지금은 TB375FC의 일반 카메라로 해 본다.
+- 2026-11-30: 단계 0(앞 카메라)을 마쳤다. 1단계 계획과 시제품 엔진을 바꾸자는 제안을 더했다.
+- 2026-11-30 사람의 결정: 시제품 엔진은 OpenCV(YuNet·SFace)다. Howdy에서는 엔진 대신 손질(어두운 프레임 거르기, CLAHE, 회전)을 가져온다.
+- 2026-11-30 사람의 결정: 1단계 도구와 엔진은 C++로 쓴다(`python3-opencv`가 764 MB를 끌어와서). 같은 날 다른 프로젝트(Visage, BioPass)를 찾아 선택지 F로 더했다.
+- 2026-11-30 사람의 요청: 화면을 먼저 만든다. 얼굴 등록은 사용자 및 그룹의 로그인 암호 아래, 추가 모습은 3개까지, 카메라가 켜지면 메뉴 막대에 표시, 확인 화면은 iPhone의 Face ID처럼. 목업을 보고 그대로 만들라고 했다(위 "화면 먼저").
+
 ---
 
 ## 5. v0.2에서 결정·폐기된 항목
@@ -644,4 +867,21 @@ v0.3.9: ADR-013으로 이 결정은 태블릿 라인(포크 `buntos-TB375FC`)의
 - S44. GNOME Software README (2026-11-02 조회): https://gitlab.gnome.org/GNOME/gnome-software/-/blob/main/README.md
 - S45. Bazaar README (2026-11-02 조회): https://gitlab.gnome.org/World/bazaar/-/blob/main/README.md
 - S46. Flathub의 Debian 설치 안내 (2026-11-02 조회): https://flathub.org/setup/Debian
+- S47. Howdy 저장소: README, `howdy/src/config.ini`, `howdy/src/pam/main.cc`, `howdy/src/compare.py`, `howdy-gtk/src/authsticky.py` (3.0.2, 2026-11-26 조회), `howdy/debian/control`, `howdy/debian/postinst` (3.0.2, 2026-11-30 조회): https://github.com/boltgolt/howdy
+- S48. dlib-models (CC0-1.0, 2026-11-26 조회, README의 LFW 값은 2026-11-30 조회): https://github.com/davisking/dlib-models
+- S49. OpenCV Zoo의 YuNet(MIT)과 SFace(Apache-2.0) (2026-11-26 조회): https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet , https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface
+- S50. Apple 플랫폼 보안, Optic ID·Face ID·Touch ID·암호 (2024-12-19판, 2026-11-26 조회): https://support.apple.com/guide/security/optic-face-touch-passcodes-passwords-sec9479035f1/web
+- S51. Apple Mac 사용 설명서, Touch ID 사용 (macOS 27, 2026-11-26 조회): https://support.apple.com/guide/mac-help/use-touch-id-mchl16fbf90a/mac
+- S52. 맥의 카메라 얼굴 잠금 해제 앱의 README (2026-11-26 조회): https://github.com/jonnyoo/glance , https://github.com/c1osed1/FaceMac
+- S53. polkit의 소켓 활성화 도우미 유닛 `data/polkit-agent-helper@.service.in` (2026-11-26 조회): https://github.com/polkit-org/polkit/blob/main/data/polkit-agent-helper%40.service.in
+- S54. Debian 꾸러미 판 (madison: dlib, libdlib-data, polkitd, fprintd, howdy, python3-dlib; 2026-11-26 조회): https://qa.debian.org/madison.php , trixie `libdlib-data` 파일 목록: https://packages.debian.org/trixie/all/libdlib-data/filelist
+- S55. fprintd README와 `pam/pam_fprintd.c` (2026-11-26 조회): https://gitlab.freedesktop.org/libfprint/fprintd
+- S56. Debian의 OpenCV 4.10.0+dfsg-9 소스: `modules/objdetect/include/opencv2/objdetect/face.hpp`, `debian/control` (2026-11-30 조회): https://sources.debian.org/src/opencv/4.10.0+dfsg-9/
+- S57. OpenCV Zoo: `models/face_detection_yunet/README.md`, `models/face_recognition_sface/README.md`, `benchmark/README.md`, `tools/eval/README.md` (2026-11-30 조회): https://github.com/opencv/opencv_zoo
+- S58. SFace 원 저장소 README (2026-11-30 조회): https://github.com/zhongyy/SFace
+- S59. Visage README, `crates/visage-hw/src/camera.rs`, `crates/visage-models/src/lib.rs`, `docs/threat-model.md` (v0.5.1, 2026-11-30 조회): https://github.com/sovren-software/visage
+- S60. BioPass README (2026-11-30 조회): https://github.com/phucvinh57/biopass , 모델 저장소 라이선스: https://github.com/akanametov/yolo-face , https://github.com/otroshi/edgeface
+- S61. InsightFace README의 License 절 (2026-11-30 조회): https://github.com/deepinsight/insightface
+- S62. 리눅스 얼굴 로그인 프로젝트: Linux Journal의 pam-face-authentication 소개 https://www.linuxjournal.com/node/1008727 , Deepin 20.5 보도 https://linuxiac.com/deepin-20-5-released-with-face-recognition/ , 각 저장소 https://github.com/philippmeisberger/pam-face , https://github.com/useafter-free/face_unlock_linux , https://github.com/Eason0729/howrs , https://github.com/me02329/facegate , https://github.com/PanDeVu/gaze , https://github.com/l1na-forever/pam_sauron (2026-11-30 조회)
+- S63. Apple 지원, Face ID의 고급 기술 (2026-11-30 조회): https://support.apple.com/en-us/102381
 - 미확인: XDA 비공식 언락 스레드(접근 차단): https://xdaforums.com/t/unofficial-unlocking-lenovo-xiaoxin-pad-pro-2025-tb375fc.4717695/
