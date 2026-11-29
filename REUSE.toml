@@ -26,3 +26,17 @@ path = ["image/foot/*.patch"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 buntOS contributors"
 SPDX-License-Identifier = "MIT"
+
+# 고쳐 쓰는 smithay 사본(third_party/README.md)은 smithay의 라이선스(MIT)를 따른다
+[[annotations]]
+path = ["third_party/smithay/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = ["2017 Victor Berger and Victoria Brekenfeld", "Smithay contributors"]
+SPDX-License-Identifier = "MIT"
+
+# 그 사본에 얹은 고침도 MIT다. 업스트림에 그대로 낼 수 있게 한다
+[[annotations]]
+path = ["third_party/smithay-layer-ceil.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 buntOS contributors"
+SPDX-License-Identifier = "MIT"

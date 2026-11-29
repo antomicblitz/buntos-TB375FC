@@ -4,6 +4,8 @@
 [workspace]
 resolver = "3"
 members = ["access", "agent", "comp", "face/faced", "face/glyph", "greeter", "i18n", "keyboard", "packages", "settings", "shell", "sound"]
+# 고쳐 쓰는 외부 크레이트(third_party/README.md)는 작업 공간에 넣지 않는다
+exclude = ["third_party"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,3 +16,7 @@ publish = false
 
 [profile.release]
 debug = "line-tables-only"
+
+# smithay 0.7.0에 고침 하나를 얹은 사본 (third_party/README.md). 업스트림이 고치면 뺀다
+[patch.crates-io]
+smithay = { path = "third_party/smithay" }
