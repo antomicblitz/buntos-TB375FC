@@ -24,6 +24,8 @@ mod dbus;
 mod desktop;
 mod dock;
 mod extras;
+/// 얼굴 인식: 메뉴 막대의 카메라 표시와 확인 판 (ADR-016)
+mod face;
 mod input_source;
 mod launcher;
 mod menubar;
@@ -181,7 +183,8 @@ fn main() -> glib::ExitCode {
 
 fn load_style() {
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(STYLE);
+    // 얼굴 인식 기호의 색 (face/glyph)
+    provider.load_from_string(&format!("{STYLE}{}", bunt_face_glyph::CSS));
     if let Some(display) = gtk::gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,

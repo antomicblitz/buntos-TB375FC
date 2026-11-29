@@ -1,0 +1,31 @@
+--- a/src/desktop/wayland/layer.rs
++++ b/src/desktop/wayland/layer.rs
+@@ -54,11 +54,13 @@
+             zone: Rectangle::from_size(
+                 o.current_mode()
+                     .map(|mode| {
++                        // Round up like `Space::output_geometry`, so surfaces anchored to the
++                        // right or bottom edge reach it at fractional scales (Smithay#1650)
+                         let logical_size = mode
+                             .size
+                             .to_f64()
+                             .to_logical(o.current_scale().fractional_scale())
+-                            .to_i32_round();
++                            .to_i32_ceil();
+                         o.current_transform().transform_size(logical_size)
+                     })
+                     .unwrap_or_else(|| (0, 0).into()),
+@@ -255,11 +257,12 @@
+                 output
+                     .current_mode()
+                     .map(|mode| {
++                        // Round up like `Space::output_geometry` (see `layer_map_for_output`)
+                         let logical_size = mode
+                             .size
+                             .to_f64()
+                             .to_logical(output.current_scale().fractional_scale())
+-                            .to_i32_round();
++                            .to_i32_ceil();
+                         output.current_transform().transform_size(logical_size)
+                     })
+                     .unwrap_or_else(|| (0, 0).into()),

@@ -48,3 +48,15 @@ lock-retry-seconds = { $count }초 후에 다시 시도하십시오.
 lock-retry-minutes = { $count }분 후에 다시 시도하십시오.
 # 암호를 확인하지 못했을 때 (PAM 설정 오류 등). $error: 까닭
 lock-failed = 암호를 확인하지 못했습니다: { $error }
+# 얼굴 인식 (greeter/src/lock/face.rs). 암호 칸 아래의 기호 옆에 보인다
+lock-face-scanning = 얼굴을 확인하는 중…
+lock-face-match = 잠금을 해제합니다
+lock-face-no-match = 얼굴을 인식하지 못했습니다. 암호를 입력하거나 기호를 눌러 다시 시도하십시오.
+lock-face-dark = 얼굴이 너무 어둡습니다. 암호를 입력하거나 기호를 눌러 다시 시도하십시오.
+# 얼굴 확인 서비스가 암호를 받으라고 했을 때
+lock-face-password-boot = 켜거나 다시 시동한 뒤에는 암호를 입력해야 합니다.
+lock-face-password-timeout = 48시간 동안 암호를 쓰지 않아 암호를 입력해야 합니다.
+lock-face-password-failures = 얼굴 인식에 여러 번 실패해 암호를 입력해야 합니다.
+# 기호 단추와 오른쪽 위 카메라 표시의 접근성 이름
+lock-face-retry = 얼굴 인식 다시 시도
+lock-face-camera = 카메라 사용 중

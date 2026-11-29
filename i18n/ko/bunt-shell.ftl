@@ -321,3 +321,25 @@ desktop-clean-up-by = 정리 기준
 desktop-sort-name = 이름
 desktop-change-wallpaper = 배경화면 변경…
 desktop-untitled-folder = 무제 폴더
+
+## 얼굴 인식 (face.rs, polkit_agent.rs, ADR-016): 메뉴 막대의 카메라 표시와 그 메뉴, sudo처럼 다른 프로그램이 얼굴을
+## 확인하는 동안 뜨는 확인 판, 관리자 인증 창의 얼굴 확인
+face-camera-in-use = 카메라 사용 중
+face-camera-title = 카메라
+face-camera-section = 사용 중
+face-camera-app = 얼굴 인식
+face-purpose-unlock = 잠금 해제를 확인하는 중
+face-purpose-sudo = 터미널의 sudo를 확인하는 중
+face-purpose-admin = 관리자 인증을 확인하는 중
+face-purpose-enroll = 얼굴을 등록하는 중
+face-purpose-test = 얼굴 인식을 시험하는 중
+face-purpose-other = 카메라를 쓰는 중
+face-camera-note = 카메라가 켜져 있는 동안 메뉴 막대에 초록 표시가 보입니다. 이 표시는 숨길 수 없습니다.
+face-settings = 얼굴 인식 설정…
+face-hud-scanning = 얼굴 인식
+face-hud-match = 인식됨
+face-hud-no-match = 인식하지 못함
+face-hud-dark = 너무 어둡습니다
+auth-face-scanning = 얼굴을 확인하는 중…
+auth-face-match = 확인했습니다
+auth-face-no-match = 얼굴을 인식하지 못했습니다. 암호를 입력하십시오.

@@ -15,7 +15,7 @@ SPDX-License-Identifier = "GPL-3.0-or-later"
 # 코드 파일은 각자 SPDX 헤더를 단다. 이 항목은 헤더를 읽지 못할 때만 쓰인다.
 # reuse는 앞 2KiB로 인코딩을 추정하는데, 그 경계에서 한글 글자가 잘리면 파일을 읽지 못한다.
 [[annotations]]
-path = ["access/**", "agent/**", "bsp/**", "comp/**", "greeter/**", "i18n/**", "image/**", "keyboard/**", "packages/**", "settings/**", "shell/**", "sound/**", "tests/**", "theme/**", "tools/**"]
+path = ["access/**", "agent/**", "bsp/**", "comp/**", "face/**", "greeter/**", "i18n/**", "image/**", "keyboard/**", "packages/**", "settings/**", "shell/**", "sound/**", "tests/**", "theme/**", "tools/**"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 buntOS contributors"
 SPDX-License-Identifier = "GPL-3.0-or-later"
@@ -162,6 +162,20 @@ SPDX-License-Identifier = "GPL-2.0-or-later"
 # foot에 붙이는 패치는 foot의 라이선스(MIT)를 따른다. 업스트림에 그대로 낼 수 있게 한다
 [[annotations]]
 path = ["image/foot/*.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 buntOS contributors"
+SPDX-License-Identifier = "MIT"
+
+# 고쳐 쓰는 smithay 사본(third_party/README.md)은 smithay의 라이선스(MIT)를 따른다
+[[annotations]]
+path = ["third_party/smithay/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = ["2017 Victor Berger and Victoria Brekenfeld", "Smithay contributors"]
+SPDX-License-Identifier = "MIT"
+
+# 그 사본에 얹은 고침도 MIT다. 업스트림에 그대로 낼 수 있게 한다
+[[annotations]]
+path = ["third_party/smithay-layer-ceil.patch"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 buntOS contributors"
 SPDX-License-Identifier = "MIT"

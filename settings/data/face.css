@@ -1,0 +1,192 @@
+/*
+ * SPDX-FileCopyrightText: 2026 buntOS contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * 사용자 및 그룹의 얼굴 인식 묶음과 등록·시험 시트 (settings/src/pages/face.rs, DESIGN-SPEC 17장).
+ * 얼굴 기호의 색은 face/glyph의 CSS가 준다
+ */
+
+/* 묶음 제목 오른쪽의 모습 수 */
+.face-count {
+  margin-right: 10px;
+  font-size: var(--text-footnote);
+  color: var(--label-secondary);
+}
+
+list.settings-group > row.face-empty-row {
+  padding: 12px 0;
+}
+
+/* 등록한 모습의 칸 */
+flowbox.face-tiles {
+  margin: 6px 0;
+}
+
+flowbox.face-tiles > flowboxchild {
+  padding: 0;
+  background: none;
+  outline: none;
+}
+
+.face-tile {
+  min-width: 112px;
+  min-height: 120px;
+  padding: 0;
+  border-radius: var(--radius-md);
+  background: var(--content-bg);
+  box-shadow: 0 0 0 0.5px var(--glass-outline);
+  color: var(--label);
+}
+
+.face-tile-title {
+  font-size: var(--text-callout);
+  font-weight: 600;
+}
+
+.face-tile-subtitle {
+  font-size: var(--text-footnote);
+  color: var(--label-secondary);
+}
+
+/* 다른 모습 추가: 점선 칸 */
+.face-tile-add,
+button.face-tile-add {
+  border: 1.5px dashed var(--label-tertiary);
+  background: none;
+  box-shadow: none;
+}
+
+button.face-tile-add:hover {
+  background: var(--hover);
+}
+
+button.face-tile-add:active {
+  background: var(--pressed);
+}
+
+.face-tile-add.full {
+  color: var(--label-secondary);
+}
+
+/* 추가 모습 칸의 − 단추 */
+button.face-tile-remove {
+  min-width: 18px;
+  min-height: 18px;
+  margin: 6px;
+  padding: 0;
+  border-radius: var(--radius-capsule);
+  background: rgba(0, 0, 0, 0.42);
+  color: #ffffff;
+  box-shadow: none;
+}
+
+button.face-tile-remove:hover {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+button.face-tile-remove image {
+  -gtk-icon-size: 10px;
+}
+
+button.face-delete-all {
+  color: var(--red);
+}
+
+/* 등록·시험 시트 */
+.face-sheet-page {
+  margin: 24px 28px;
+}
+
+.face-sheet-title {
+  font-size: var(--text-title3);
+  font-weight: 700;
+}
+
+.face-sheet-heading {
+  font-size: var(--text-title2);
+  font-weight: 700;
+}
+
+.face-sheet-text {
+  font-size: var(--text-body);
+  color: var(--label-secondary);
+}
+
+.face-sheet-page > box > button {
+  min-width: 88px;
+}
+
+/* 소개의 단계 */
+list.face-steps {
+  margin-top: 4px;
+}
+
+list.face-steps > row {
+  margin: 0 14px;
+  padding: 10px 0;
+}
+
+.face-step-number {
+  min-width: 22px;
+  min-height: 22px;
+  border-radius: var(--radius-capsule);
+  background: var(--accent);
+  color: #ffffff;
+  font-size: var(--text-callout);
+  font-weight: 700;
+}
+
+/* 등록 원: 찬 눈금과 초록 점의 색. 빈 눈금은 시트의 글자색으로 그린다 */
+face-enroll-ring {
+  color: var(--green);
+}
+
+.face-guide {
+  font-size: var(--text-title3);
+  font-weight: 600;
+}
+
+.face-guide.error {
+  color: var(--red);
+}
+
+.face-guide-sub {
+  min-height: 16px;
+  font-size: var(--text-callout);
+  color: var(--label-secondary);
+}
+
+face-glyph.face-test-glyph {
+  margin: 8px 0;
+}
+
+/* 카메라가 켜져 있음: 초록 점과 작은 글. 켜진 동안 점이 천천히 깜빡인다 */
+.face-note {
+  font-size: var(--text-footnote);
+  color: var(--label-secondary);
+}
+
+.face-camera-dot {
+  min-width: 7px;
+  min-height: 7px;
+  border-radius: var(--radius-capsule);
+  background: var(--green);
+}
+
+.face-camera-dot.live {
+  animation: face-camera-blink 1.6s ease-in-out infinite;
+}
+
+@keyframes face-camera-blink {
+  0% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.35;
+  }
+
+  100% {
+    opacity: 1;
+  }
+}

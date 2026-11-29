@@ -54,3 +54,15 @@ lock-retry-minutes = { $count ->
 }
 # The password could not be checked (PAM misconfigured, etc.). $error: the reason
 lock-failed = Couldn’t check the password: { $error }
+# Face recognition (greeter/src/lock/face.rs). Shown beside the symbol under the password field
+lock-face-scanning = Checking your face…
+lock-face-match = Unlocking
+lock-face-no-match = Face not recognized. Enter your password or click the symbol to try again.
+lock-face-dark = Your face is too dark. Enter your password or click the symbol to try again.
+# When the face service asks for the password
+lock-face-password-boot = Your password is required after you turn on or restart.
+lock-face-password-timeout = Your password is required because it hasn’t been used for 48 hours.
+lock-face-password-failures = Your password is required after too many face recognition attempts.
+# Accessible names of the symbol button and the camera indicator at the top right
+lock-face-retry = Try Face Recognition Again
+lock-face-camera = Camera in use

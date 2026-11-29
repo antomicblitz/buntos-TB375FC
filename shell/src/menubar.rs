@@ -64,6 +64,8 @@ pub fn build(
     end.append(&recording::stop_button(tr));
     // AI가 제어하는 동안과 사람이 멈춘 동안만 보이는 AI 표시. 누르면 사람만 누르는 AI 제어 창을 연다
     end.append(&agent_control::indicator(app, tr));
+    // 얼굴 확인 서비스가 카메라를 켠 동안만 보이는 초록 카메라 표시. 개인정보 표시라 숨길 수 없다
+    end.append(&crate::face::indicator(app, tr));
     // 앱이 넣는 항목은 시스템 항목 왼쪽에 둔다
     end.append(&status_items::build());
     end.append(&control_center::focus_extra(tr));

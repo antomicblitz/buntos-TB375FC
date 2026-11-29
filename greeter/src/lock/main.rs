@@ -20,6 +20,7 @@ mod avatar;
 mod background;
 #[path = "../clock.rs"]
 mod clock;
+mod face;
 mod pam;
 mod screen;
 mod session_lock;
@@ -158,7 +159,8 @@ fn gdk_debug_without_portals(current: Option<&str>) -> String {
 
 fn load_style() {
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(STYLE);
+    // 얼굴 기호(face/glyph)의 색. 잠금 화면의 바탕에 맞춘 색은 style.css가 다시 정한다
+    provider.load_from_string(&format!("{STYLE}{}", bunt_face_glyph::CSS));
     if let Some(display) = gtk::gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,
@@ -207,7 +209,13 @@ mod tests {
     fn lock_messages_exist_in_every_language() {
         for (language, source) in TRANSLATIONS {
             let tr = Translations::from_source(language, source);
-            for id in ["lock-retry-seconds", "lock-retry-minutes", "lock-failed"] {
+            for id in [
+                "lock-retry-seconds",
+                "lock-retry-minutes",
+                "lock-failed",
+                "lock-face-scanning",
+                "lock-face-no-match",
+            ] {
                 assert_ne!(tr.get(id), id, "{language} has no {id}");
             }
         }

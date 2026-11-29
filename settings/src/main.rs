@@ -26,7 +26,7 @@ use crate::{
 
 const APP_ID: &str = "org.buntos.Settings";
 /// 공통 디자인 토큰(theme/tokens.css)과 모든 앱의 창 단추(theme/gtk4-apps.css) 다음에 이 앱의 CSS.
-/// 사용자 및 그룹, AI 에이전트, 사운드, 알림 페이지와 키보드 단축키 시트의 CSS는 따로 둔다
+/// 사용자 및 그룹, AI 에이전트, 사운드, 알림 페이지, 얼굴 인식과 키보드 단축키 시트의 CSS는 따로 둔다
 const STYLE: &str = concat!(
     include_str!("../../theme/tokens.css"),
     include_str!("../../theme/gtk4-apps.css"),
@@ -35,9 +35,10 @@ const STYLE: &str = concat!(
     include_str!("../data/agent.css"),
     include_str!("../data/shortcuts.css"),
     include_str!("../data/sound.css"),
-    include_str!("../data/notifications.css")
+    include_str!("../data/notifications.css"),
+    include_str!("../data/face.css")
 );
-/// 페이지가 많은 문자열은 따로 둔다 (사용자 및 그룹, AI 에이전트, 키보드 단축키, 사운드, 알림)
+/// 페이지가 많은 문자열은 따로 둔다 (사용자 및 그룹, AI 에이전트, 키보드 단축키, 사운드, 알림, 얼굴 인식)
 const TRANSLATIONS: &Sources = &[
     (
         "ko",
@@ -48,6 +49,7 @@ const TRANSLATIONS: &Sources = &[
             include_str!("../../i18n/ko/bunt-settings-shortcuts.ftl"),
             include_str!("../../i18n/ko/bunt-settings-sound.ftl"),
             include_str!("../../i18n/ko/bunt-settings-notifications.ftl"),
+            include_str!("../../i18n/ko/bunt-settings-face.ftl"),
         ),
     ),
     (
@@ -59,6 +61,7 @@ const TRANSLATIONS: &Sources = &[
             include_str!("../../i18n/en/bunt-settings-shortcuts.ftl"),
             include_str!("../../i18n/en/bunt-settings-sound.ftl"),
             include_str!("../../i18n/en/bunt-settings-notifications.ftl"),
+            include_str!("../../i18n/en/bunt-settings-face.ftl"),
         ),
     ),
 ];
@@ -131,7 +134,8 @@ impl Arguments {
 
 fn load_style() {
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(STYLE);
+    // 얼굴 기호(face/glyph)의 색은 그 crate가 CSS로 준다
+    provider.load_from_string(&format!("{STYLE}{}", bunt_face_glyph::CSS));
     if let Some(display) = gtk::gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,

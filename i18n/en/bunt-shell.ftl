@@ -325,3 +325,25 @@ desktop-clean-up-by = Clean Up By
 desktop-sort-name = Name
 desktop-change-wallpaper = Change Wallpaper…
 desktop-untitled-folder = untitled folder
+
+## Face recognition (face.rs, polkit_agent.rs, ADR-016): the camera indicator in the menu bar and its menu, the panel
+## shown while another program (sudo) checks the face, and the face check in the authentication dialog
+face-camera-in-use = Camera in use
+face-camera-title = Camera
+face-camera-section = In Use
+face-camera-app = Face Recognition
+face-purpose-unlock = Checking to unlock
+face-purpose-sudo = Checking for sudo in Terminal
+face-purpose-admin = Checking for administrator authentication
+face-purpose-enroll = Enrolling a face
+face-purpose-test = Testing face recognition
+face-purpose-other = Using the camera
+face-camera-note = The green indicator shows in the menu bar while the camera is on. It can’t be hidden.
+face-settings = Face Recognition Settings…
+face-hud-scanning = Face Recognition
+face-hud-match = Recognized
+face-hud-no-match = Not Recognized
+face-hud-dark = Too Dark
+auth-face-scanning = Checking your face…
+auth-face-match = Verified
+auth-face-no-match = Your face wasn’t recognized. Enter your password.

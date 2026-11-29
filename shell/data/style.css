@@ -18,6 +18,8 @@ window.bunt-banner,
 window.bunt-banner.background,
 window.bunt-volume-hud,
 window.bunt-volume-hud.background,
+window.bunt-face-hud,
+window.bunt-face-hud.background,
 window.bunt-launcher,
 window.bunt-launcher.background,
 window.bunt-clipboard,
@@ -197,6 +199,42 @@ window.bunt-agent-control.background {
   -gtk-icon-shadow: none;
 }
 
+/* 메뉴 막대의 카메라 표시(face.rs): 얼굴 확인 서비스가 카메라를 켠 동안만 보인다. macOS의 사용 중 표시처럼 초록
+ * 캡슐에 흰 카메라 기호이고, AI 표시와 크기가 같다. 개인정보 표시라 숨길 수 없다 */
+.camera-badge {
+  min-width: 24px;
+  min-height: 16px;
+  border-radius: var(--radius-capsule);
+  background: var(--green);
+  box-shadow: var(--on-wallpaper-shadow);
+  color: #ffffff;
+}
+
+.bar menubutton > button .camera-badge image {
+  -gtk-icon-size: 12px;
+  -gtk-icon-shadow: none;
+}
+
+.bar.solid .camera-badge,
+.bar.background .camera-badge {
+  box-shadow: none;
+}
+
+@keyframes camera-indicator-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.bar menubutton.camera-indicator.appear {
+  animation: camera-indicator-in 200ms ease-out;
+}
+
+/* 카메라 메뉴의 줄: 쓰고 있는 기능의 동그라미는 강조색 대신 카메라의 초록이다 */
+.extra-row.camera-row .row-icon.active {
+  background: var(--green);
+  color: #ffffff;
+}
+
 /* 메뉴바 단추의 아이콘. 팝오버 안 아이콘에는 닿지 않게 단추 바로 아래만 고른다 */
 .bar menubutton > button image {
   -gtk-icon-size: 16px;
@@ -324,6 +362,25 @@ image.dock-window {
 
 .volume-hud.shown {
   opacity: 1;
+}
+
+/* 얼굴 인식의 확인 판(face.rs): sudo처럼 다른 프로그램이 얼굴을 확인하는 동안 화면 가운데에 뜨는 정사각형 유리.
+   아이폰의 Face ID 판과 같은 흐름이고 기호는 bunt-face-glyph다. 둘레의 여백이 --shadow-menu 그림자 자리다
+   (스크린샷 도구 막대와 같다. 여백보다 큰 그림자는 창 가장자리에서 네모나게 잘려 보인다) */
+.face-hud {
+  margin: 18px 28px 38px;
+  padding: 26px 22px 18px;
+  min-width: 124px;
+  border-radius: var(--radius-2xl);
+  background: var(--glass-strong);
+  box-shadow: var(--shadow-menu), 0 0 0 1px var(--glass-outline);
+  color: var(--label);
+}
+
+.face-hud-label {
+  margin-top: var(--space-3);
+  font-size: var(--text-body);
+  font-weight: 600;
 }
 
 /* ⇧⌘5 스크린샷 도구 막대 (macOS 26): 화면 아래 가운데의 유리 막대. 둘레는 --shadow-menu 그림자 자리다 */
@@ -1074,6 +1131,11 @@ window.bunt-polkit-agent.background {
 }
 
 .auth-icon {
+  margin-bottom: var(--space-3);
+}
+
+/* 관리자 인증이 얼굴을 확인하는 동안 아이콘 자리에 뜨는 얼굴 인식 기호 */
+.auth-panel face-glyph.auth-face {
   margin-bottom: var(--space-3);
 }
 
