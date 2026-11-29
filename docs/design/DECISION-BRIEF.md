@@ -1,7 +1,8 @@
-# buntOS 설계 결정 자료 v0.3.16
+# buntOS 설계 결정 자료 v0.3.17
 
 - 작성일: 2026-10-27
 - 변경 이력
+  - v0.3.17 (2026-11-30): ADR-016에 사람의 결정을 적었다: 시제품 엔진은 Debian의 OpenCV(YuNet·SFace)다. 두 엔진을 견준 사실(Debian 소스의 두 기능, LFW 정확도, ARM 속도표, Howdy의 엔진도 OpenCV를 쓰는 것, Howdy 꾸러미가 설치할 때 dlib을 빌드하는 것)과 까닭, Howdy에서 가져올 손질을 더했다
   - v0.3.16 (2026-11-30): ADR-016의 단계 0(TB375FC 앞 카메라)을 마쳤다. libcamera로 1632×1224를 초당 30장 받고 자동 노출과 화이트 밸런스가 돈다. 1단계부터의 계획을 구체화했다: 시제품 엔진을 Debian의 OpenCV(YuNet·SFace)로 바꾸자는 제안, 시험 도구와 통과 기준, 2단계 이후의 작업, 사람이 정할 것
   - v0.3.15 (2026-11-26): ADR-016에 사람의 결정을 적었다. 적외선 카메라는 권장이고, 시제품은 TB375FC의 앞 카메라(SmartSens SC820CS, 적외선 없음)로 먼저 해 본다. 그 카메라는 포팅부터 해야 해서 단계 0으로 더했다
   - v0.3.14 (2026-11-26): 얼굴 인식 잠금 해제 제안(ADR-016)을 더했다. fprintd 꼴의 얼굴 확인 서비스와 얇은 PAM 모듈로 Howdy의 엔진을 쓰고 화면은 buntOS가 그리는 안, Howdy를 PAM에 바로 넣지 않는 까닭, 맥의 생체 인증 규칙, 시제품에서 잴 것과 사람이 정할 것을 적었다
@@ -585,8 +586,19 @@ v0.3.9: ADR-013으로 이 결정은 태블릿 라인(포크 `buntos-TB375FC`)의
 
 **사실관계: 시제품 엔진의 후보**
 - **[확인]** forky의 apt 목록(2026-11-30)에 `python3-opencv` 4.10.0, `python3-libcamera` 0.7.2, `python3-numpy`가 있다. dlib은 C++ 라이브러리뿐이라(S54), Howdy의 엔진을 쓰려면 dlib 파이썬 바인딩을 우리가 빌드하고 Howdy의 세 모델을 따로 받아야 한다.
-- **[추정]** OpenCV 4.10의 objdetect에는 YuNet 얼굴 찾기(`FaceDetectorYN`)와 SFace 인식(`FaceRecognizerSF`)이 들어 있어, OpenCV Zoo의 모델 두 파일(YuNet MIT, SFace Apache-2.0, S49)만 있으면 된다. 1단계 첫날에 기기에서 확인한다.
-- **[추정]** 이 둘은 선택지 D의 모델과 같아서, 1단계의 결과를 D(자체 엔진)로 옮길 때 그대로 쓴다. Howdy는 규칙과 화면의 참고로만 남는다.
+- **[확인 S56]** forky와 sid의 OpenCV 4.10.0+dfsg-9 소스에는 objdetect의 `face.hpp`에 YuNet 얼굴 찾기(`FaceDetectorYN`)와 SFace 인식(`FaceRecognizerSF`)이 파이썬에서 부를 수 있게(`CV_EXPORTS_W`, `CV_WRAP`) 들어 있다: `create`, `detect`, `alignCrop`, `feature`, `match`. 같은 소스가 `python3-opencv`, `libopencv-dnn410`, `libopencv-objdetect410`을 낸다. 모델은 OpenCV Zoo의 두 파일(YuNet MIT, SFace Apache-2.0, S49)이다. 꾸러미의 바이너리에서 실제로 도는지는 1단계 첫날 기기에서 본다 **[미확인]**.
+- **[확인 S57]** OpenCV Zoo의 자료:
+  - YuNet은 WIDER Face 검증 자료에서 AP 0.884(쉬움), 0.866(중간), 0.750(어려움)이다. 학습 방식 때문에 약 10~300화소의 얼굴만 찾아서, 1632×1224 프레임은 줄여서 넣는다. OpenCV 4.x에는 입력 크기가 고정된 `face_detection_yunet_2023mar.onnx`를 쓴다(`2026may`판은 OpenCV 5의 ONNX Runtime 엔진용이다)
+  - SFace는 SFace 손실로 학습한 MobileFaceNet이고, LFW 정확도는 0.9940이다(얼굴 찾기는 YuNet)
+  - CPU 속도표(전처리, 추론, 후처리 한 번): Raspberry Pi 4B(Cortex-A72 1.5 GHz)에서 YuNet(160×120) 6.2 ms, SFace 68.8 ms. Khadas VIM3(Cortex-A73 2.2 GHz)에서 4.6 ms, 55.0 ms. TB375FC의 큰 코어(A715)는 이보다 빠를 것으로 본다 **[추정]**
+- **[확인 S48·S58]** 학습 자료: dlib 인코더는 웹에서 모은 자료(FaceScrub, VGG, 직접 모은 사진)로 학습했고, LFW 정확도는 0.9938이다(README의 "mean error 0.993833"). SFace 논문은 CASIA-WebFace, VGGFace2, MS-Celeb-1M으로 학습한 모델을 재는데, OpenCV Zoo의 모델이 어느 자료로 학습했는지는 Zoo에 적혀 있지 않다. 두 엔진 모두 모델 파일의 라이선스와 별개로 학습 자료의 조건을 안고 간다.
+- **[확인 S47]** Howdy 3.0.2의 엔진:
+  - `compare.py`는 `dlib`과 함께 `cv2`(대비 보정 CLAHE, 히스토그램, 크기 줄이기)를 쓰고, Debian 꾸러미도 `python3-opencv`를 요구한다. Howdy의 엔진은 OpenCV 위에 dlib을 더 얹는 셈이다
+  - 얼굴 찾기의 기본값은 HOG(`dlib.get_frontal_face_detector`, `use_cnn = false`)다. 설정 파일은 CNN이 훨씬 정확하지만 GPU에서 돌려야 쓸 만한 속도가 난다고 적는다. dlib의 GPU 가속은 CUDA라(꾸러미의 `Suggests: nvidia-cuda-dev`) 이 기기에서는 CPU로 돈다
+  - 비교는 128차원 인코딩의 유클리드 거리다. 확신 3.5는 거리가 0.35보다 작으면 맞다는 뜻이다
+  - Debian 꾸러미는 설치할 때 GitHub에서 dlib 19.24.9 소스를 받아 그 기기에서 pip로 빌드하고(그래서 `build-essential`과 `cmake`를 요구한다), 모델 셋도 설치할 때 내려받는다(`debian/postinst`)
+- **[확인]** 우리 camsv 노드(포크 패치 0253)는 10비트 묶음 Bayer(`SBGGR10P` 등)만 내고, 노출과 화이트 밸런스는 libcamera의 소프트 ISP가 맞춘다. 그래서 Howdy의 카메라 읽기(OpenCV, ffmpeg, V4L2)와 수동 노출 설정은 그대로 쓸 수 없다. 어느 엔진이든 서비스가 libcamera로 프레임을 받는다.
+- **[추정]** YuNet·SFace는 선택지 D의 모델과 같아서, 1단계의 결과와 등록해 둔 얼굴 특징을 D(자체 엔진)로 옮길 때 그대로 쓴다. Howdy는 규칙, 화면, 손질의 참고로만 남는다.
 
 **선택지**
 
@@ -594,8 +606,8 @@ v0.3.9: ADR-013으로 이 결정은 태블릿 라인(포크 `buntos-TB375FC`)의
 |---|---|---|---|
 | A. Howdy의 PAM 모듈을 각 PAM 서비스에 넣고 화면만 buntOS가 그린다 | 가장 빨리 돈다 | 관리자 인증 창의 도우미는 카메라를 못 본다. 모듈이 상태를 지키지 않아 Apple식 제한(재시동, 48시간, 다섯 번)과 등록 보호를 걸 곳이 없다. 사용자로 도는 잠금 화면 안에서 Python이 사용자 site-packages를 읽어 결과를 꾸밀 수 있다. 암호가 먼저 맞아도 카메라가 남고, `setlocale`이 화면 프로세스의 다른 스레드와 부딪힌다 | 제외 |
 | B. Howdy를 그대로(howdy-gtk와 Debian 꾸러미 포함) 넣는다 | 일이 가장 적다 | A의 문제에 더해 상태 창이 자리를 못 잡고, 꾸러미가 `common-auth`에 넣는다 | 제외 |
-| C. fprintd 꼴의 얼굴 확인 서비스(root, D-Bus)와 얇은 PAM 모듈. 처음 엔진은 Howdy의 dlib 비교를 서비스 안에서 돌린다 | 카메라, 모델, 제한, 등록 보호를 한 곳에서 지킨다. 엔진을 끊을 수 있고 사용자 환경을 타지 않는다. 상태를 신호로 낸다. 관리자 창의 도우미도 장치 없이 D-Bus로 붙는다 **[추정]** | 서비스와 PAM 모듈을 만들어야 한다 | **제안** |
-| D. C의 엔진을 자체 엔진(Rust, YuNet·SFace ONNX)으로 | Python·dlib이 없다 | 살아 있는 얼굴인지 가리는 판정과 보안 검토를 모두 우리가 해야 한다 | C의 시제품 뒤 다시 본다 |
+| C. fprintd 꼴의 얼굴 확인 서비스(root, D-Bus)와 얇은 PAM 모듈. 처음 엔진은 서비스 안에서 돌린다: OpenCV의 YuNet·SFace(2026-11-30 결정. 처음 제안은 Howdy의 dlib 비교) | 카메라, 모델, 제한, 등록 보호를 한 곳에서 지킨다. 엔진을 끊을 수 있고 사용자 환경을 타지 않는다. 상태를 신호로 낸다. 관리자 창의 도우미도 장치 없이 D-Bus로 붙는다 **[추정]** | 서비스와 PAM 모듈을 만들어야 한다 | **제안** |
+| D. C의 엔진을 자체 엔진(Rust, YuNet·SFace ONNX)으로 | Python과 OpenCV가 없다. C와 같은 모델이라 등록한 얼굴 특징을 그대로 쓴다 **[추정]** | 살아 있는 얼굴인지 가리는 판정과 보안 검토를 모두 우리가 해야 한다 | C의 시제품 뒤 다시 본다 |
 | E. 만들지 않는다 | 공격 면이 늘지 않는다 | 맥의 Touch ID처럼 빨리 푸는 길이 없다 | — |
 
 **제안 (2026-11-26, 사람의 결정과 시제품 측정 전)**
@@ -612,10 +624,20 @@ v0.3.9: ADR-013으로 이 결정은 태블릿 라인(포크 `buntos-TB375FC`)의
 - 첫 로그인: 암호만 받는다(로그인 키링도 그때 열린다).
 - 설정: 시스템 설정에 "얼굴 인식과 암호" 페이지(등록, 지우기, 시험, 쓰는 곳 켜고 끄기)를 둔다. `howdy-gtk`는 넣지 않는다.
 - 카메라: 기본은 꺼져 있다. 적외선 카메라에서만 켤지, 일반 카메라를 경고 뒤 허용할지는 사람이 정한다.
-- 꾸러미: dlib 파이썬 바인딩은 foot처럼 이미지 빌드 때 만든다. Howdy의 세 모델은 Debian에 없어 dlib-models(CC0)에서 받아 넣는다. 이미지가 커지는 만큼은 시제품에서 잰다.
+- 꾸러미: ~~dlib 파이썬 바인딩은 foot처럼 이미지 빌드 때 만든다. Howdy의 세 모델은 Debian에 없어 dlib-models(CC0)에서 받아 넣는다.~~ 2026-11-30의 결정으로 Debian의 OpenCV 꾸러미와 OpenCV Zoo의 모델 두 파일을 넣는다. 이미지가 커지는 만큼은 시제품에서 잰다.
 
-**제안 바꾸기 (2026-11-30): 시제품 엔진은 OpenCV(YuNet·SFace)로**
-- C의 구조(서비스, PAM 모듈, 화면)는 그대로 두고 처음 엔진만 Howdy의 dlib에서 Debian의 OpenCV로 바꾼다. 빌드할 바인딩이 없고, 모델 라이선스가 단순하고, D로 옮길 때 버리는 것이 적다.
+**제안 바꾸기와 결정 (2026-11-30): 시제품 엔진은 OpenCV(YuNet·SFace)**
+- C의 구조(서비스, PAM 모듈, 화면)는 그대로 두고 처음 엔진만 Howdy의 dlib에서 Debian의 OpenCV로 바꾼다. 사람이 같은 날 두 엔진의 장단점을 보고 정했다.
+- 까닭:
+  - C에서는 Howdy의 PAM 모듈, 카메라 읽기, 명령, 설정 앱을 쓰지 않는다. 남는 것은 비교 부분과 모델뿐이라 Howdy가 완성품이라는 장점이 대부분 빠진다
+  - dlib은 Debian에 파이썬 바인딩이 없어 우리가 빌드해야 한다. Howdy의 엔진도 OpenCV를 쓰니 dlib은 그 위에 더 얹힌다
+  - dlib의 기본 얼굴 찾기(HOG)는 정면 얼굴용이고, 더 정확한 CNN은 이 기기에서 CPU로 돈다
+  - dlib 전용 모델(`.dat`)은 D로 옮길 때 다시 등록해야 한다. YuNet·SFace는 ONNX라 D에서도 같은 모델을 쓴다
+  - LFW 정확도는 둘이 같은 수준이고(0.9938, 0.9940), 사진에 속는 문제와 학습 자료의 문제도 같다
+- 잃는 것과 메우는 길:
+  - Howdy가 오래 써 온 손질: 어두운 프레임 거르기(문턱 60), 대비 보정(CLAHE), 회전은 엔진 대신 가져와 넣는다(Howdy는 MIT라 저작권 표시를 남긴다). 덧확인(키 누르기, 끄덕이기)은 살아 있는 얼굴의 판정과 함께 5단계에서 본다
+  - 로그인에 쓰인 실적과 문턱값: 1단계에서 이 카메라로 잰다. OpenCV Zoo 예제의 같은 사람 기준은 이 카메라에 맞춘 값이 아니다
+  - 적외선 영상: Howdy는 적외선 카메라를 전제로 만들어졌지만, SFace가 적외선 영상에서 어떤지는 확인하지 않았다. 5단계에서 다시 본다
 
 **단계**
 0. TB375FC 앞 카메라를 V4L2 장치로 띄운다: 2026-11-30에 마쳤다(위 "단계 0 결과")
@@ -626,7 +648,7 @@ v0.3.9: ADR-013으로 이 결정은 태블릿 라인(포크 `buntos-TB375FC`)의
 5. 엔진을 D(Rust, 같은 모델)로 옮길지, 살아 있는 얼굴의 판정, 데스크톱 라인의 적외선 카메라를 다시 본다
 
 **1단계: 시제품 엔진 (TB375FC)**
-- 시험 도구(가칭 `buntos-face-probe`, Python, root): libcamera로 1632×1224를 받아 회전을 맞추고, YuNet으로 얼굴을 찾고 SFace로 특징을 뽑는다. 등록은 정면 몇 장의 특징을 모으고, 확인은 코사인 유사도로 한다. 결과와 시간만 낸다
+- 시험 도구(가칭 `buntos-face-probe`, Python, root): libcamera로 1632×1224를 받아 회전을 맞추고, 줄인 프레임에서 YuNet으로 얼굴을 찾고 SFace로 특징을 뽑는다. 어두운 프레임 거르기와 CLAHE는 Howdy의 방식을 가져온다. 등록은 정면 몇 장의 특징을 모으고, 확인은 코사인 유사도로 한다. 결과와 시간만 낸다
 - 사생활: 프레임과 얼굴 사진은 남기지 않는다. 특징은 root만 읽는 파일에 둔다. 시험하는 동안 사람이 앞에 있고, 다른 사람의 얼굴은 그 사람의 동의 없이 찍지 않는다
 - 잴 것과 통과 기준(제안):
 
@@ -643,18 +665,19 @@ v0.3.9: ADR-013으로 이 결정은 태블릿 라인(포크 `buntos-TB375FC`)의
 **사람이 정할 것**
 1. ~~시제품을 만들지와 시험 기기~~: 2026-11-26에 정했다(TB375FC 앞 카메라)
 2. ~~일반(적외선 없는) 카메라를 허용할지~~: 2026-11-26에 정했다(시제품은 허용, 적외선은 권장)
-3. 시제품 엔진: OpenCV의 YuNet·SFace(권고) 또는 Howdy의 dlib
+3. ~~시제품 엔진~~: 2026-11-30에 정했다(OpenCV의 YuNet·SFace)
 4. 이름("얼굴 인식")
 5. 관리자 인증 창에도 쓸지. 쓰면 모든 관리자 동작이 얼굴로 허락된다
 6. 첫 로그인에도 쓸지. 쓰면 로그인 키링이 열리지 않아 앱이 키링 암호를 다시 묻는다
 7. 일반 카메라가 사진에 속는 것으로 나오면, 쓰는 곳을 잠금 화면으로 줄일지
 
-**권고: C로 시제품, 엔진은 OpenCV.** 화면, 서비스, PAM 구조는 엔진을 D로 바꿔도 그대로 쓴다.
+**권고: C로 시제품.** 엔진은 2026-11-30에 OpenCV로 정했다. 화면, 서비스, PAM 구조는 엔진을 D로 바꿔도 그대로 쓴다.
 
-> 결정 기록: ☑ 시제품 ☐ 하지 않음 / 시험 기기: TB375FC 앞 카메라 / 일반 카메라: ☑ 허용(우선 시제품) ☐ 적외선만 / 시제품 엔진: ☐ OpenCV ☐ Howdy / 이름: / 관리자 인증: ☐ 얼굴도 ☐ 암호만 / 첫 로그인: ☐ 암호만 ☐ 얼굴도 / 사진에 속을 때: ☐ 잠금 화면만 ☐ 그대로
+> 결정 기록: ☑ 시제품 ☐ 하지 않음 / 시험 기기: TB375FC 앞 카메라 / 일반 카메라: ☑ 허용(우선 시제품) ☐ 적외선만 / 시제품 엔진: ☑ OpenCV ☐ Howdy / 이름: / 관리자 인증: ☐ 얼굴도 ☐ 암호만 / 첫 로그인: ☐ 암호만 ☐ 얼굴도 / 사진에 속을 때: ☐ 잠금 화면만 ☐ 그대로
 
 - 2026-11-26 사람의 결정: 적외선 카메라는 권장이고 필수가 아니다. 지금은 TB375FC의 일반 카메라로 해 본다.
 - 2026-11-30: 단계 0(앞 카메라)을 마쳤다. 1단계 계획과 시제품 엔진을 바꾸자는 제안을 더했다.
+- 2026-11-30 사람의 결정: 시제품 엔진은 OpenCV(YuNet·SFace)다. Howdy에서는 엔진 대신 손질(어두운 프레임 거르기, CLAHE, 회전)을 가져온다.
 
 ---
 
@@ -764,8 +787,8 @@ v0.3.9: ADR-013으로 이 결정은 태블릿 라인(포크 `buntos-TB375FC`)의
 - S44. GNOME Software README (2026-11-02 조회): https://gitlab.gnome.org/GNOME/gnome-software/-/blob/main/README.md
 - S45. Bazaar README (2026-11-02 조회): https://gitlab.gnome.org/World/bazaar/-/blob/main/README.md
 - S46. Flathub의 Debian 설치 안내 (2026-11-02 조회): https://flathub.org/setup/Debian
-- S47. Howdy 저장소: README, `howdy/src/config.ini`, `howdy/src/pam/main.cc`, `howdy/src/compare.py`, `howdy-gtk/src/authsticky.py` (3.0.2, 2026-11-26 조회): https://github.com/boltgolt/howdy
-- S48. dlib-models (CC0-1.0, 2026-11-26 조회): https://github.com/davisking/dlib-models
+- S47. Howdy 저장소: README, `howdy/src/config.ini`, `howdy/src/pam/main.cc`, `howdy/src/compare.py`, `howdy-gtk/src/authsticky.py` (3.0.2, 2026-11-26 조회), `howdy/debian/control`, `howdy/debian/postinst` (3.0.2, 2026-11-30 조회): https://github.com/boltgolt/howdy
+- S48. dlib-models (CC0-1.0, 2026-11-26 조회, README의 LFW 값은 2026-11-30 조회): https://github.com/davisking/dlib-models
 - S49. OpenCV Zoo의 YuNet(MIT)과 SFace(Apache-2.0) (2026-11-26 조회): https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet , https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface
 - S50. Apple 플랫폼 보안, Optic ID·Face ID·Touch ID·암호 (2024-12-19판, 2026-11-26 조회): https://support.apple.com/guide/security/optic-face-touch-passcodes-passwords-sec9479035f1/web
 - S51. Apple Mac 사용 설명서, Touch ID 사용 (macOS 27, 2026-11-26 조회): https://support.apple.com/guide/mac-help/use-touch-id-mchl16fbf90a/mac
@@ -773,4 +796,7 @@ v0.3.9: ADR-013으로 이 결정은 태블릿 라인(포크 `buntos-TB375FC`)의
 - S53. polkit의 소켓 활성화 도우미 유닛 `data/polkit-agent-helper@.service.in` (2026-11-26 조회): https://github.com/polkit-org/polkit/blob/main/data/polkit-agent-helper%40.service.in
 - S54. Debian 꾸러미 판 (madison: dlib, libdlib-data, polkitd, fprintd, howdy, python3-dlib; 2026-11-26 조회): https://qa.debian.org/madison.php , trixie `libdlib-data` 파일 목록: https://packages.debian.org/trixie/all/libdlib-data/filelist
 - S55. fprintd README와 `pam/pam_fprintd.c` (2026-11-26 조회): https://gitlab.freedesktop.org/libfprint/fprintd
+- S56. Debian의 OpenCV 4.10.0+dfsg-9 소스: `modules/objdetect/include/opencv2/objdetect/face.hpp`, `debian/control` (2026-11-30 조회): https://sources.debian.org/src/opencv/4.10.0+dfsg-9/
+- S57. OpenCV Zoo: `models/face_detection_yunet/README.md`, `models/face_recognition_sface/README.md`, `benchmark/README.md`, `tools/eval/README.md` (2026-11-30 조회): https://github.com/opencv/opencv_zoo
+- S58. SFace 원 저장소 README (2026-11-30 조회): https://github.com/zhongyy/SFace
 - 미확인: XDA 비공식 언락 스레드(접근 차단): https://xdaforums.com/t/unofficial-unlocking-lenovo-xiaoxin-pad-pro-2025-tb375fc.4717695/
