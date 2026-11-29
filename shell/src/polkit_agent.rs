@@ -22,8 +22,10 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
+    time::Duration,
 };
 
+use bunt_face_glyph::{FaceGlyph, GlyphState};
 use bunt_i18n::{FluentArgs, Translations};
 use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
@@ -61,6 +63,30 @@ const INTROSPECTION: &str = r#"<node>
   </interface>
 </node>"#;
 
+/// 얼굴 인식을 보이는 동안 실패를 보인 뒤 아이콘으로 돌아가기까지
+const FACE_FAILURE_SHOWN: Duration = Duration::from_millis(1200);
+
+thread_local! {
+    /// 세션의 에이전트. 얼굴 확인 서비스의 확인 상태를 떠 있는 인증 창에 보낸다(face.rs)
+    static AGENT: RefCell<Weak<Agent>> = const { RefCell::new(Weak::new()) };
+}
+
+/// 관리자 인증(polkit)이 얼굴을 확인하는 상태를 떠 있는 인증 창에 보인다. 창이 없으면 false를 돌려주고, 그때는
+/// 셸의 확인 판이 보인다
+pub fn face_status(purpose: &str, state: &str) -> bool {
+    if purpose != "admin" {
+        return false;
+    }
+    let Some(agent) = AGENT.with(|agent| agent.borrow().upgrade()) else {
+        return false;
+    };
+    let Some(dialog) = agent.dialog.borrow().clone() else {
+        return false;
+    };
+    dialog.show_face(state);
+    true
+}
+
 /// 세션의 polkit 인증 에이전트가 된다. polkitd가 (다시) 뜰 때마다 등록한다
 pub fn start(app: &gtk::Application, tr: &Rc<Translations>) {
     let agent = Rc::new(Agent {
@@ -70,6 +96,7 @@ pub fn start(app: &gtk::Application, tr: &Rc<Translations>) {
         queue: RefCell::default(),
         dialog: RefCell::default(),
     });
+    AGENT.with(|slot| slot.replace(Rc::downgrade(&agent)));
     glib::spawn_future_local(async move {
         let bus = match gio::bus_get_future(gio::BusType::System).await {
             Ok(bus) => bus,
@@ -653,6 +680,10 @@ struct Dialog {
     invocation: RefCell<Option<gio::DBusMethodInvocation>>,
     window: gtk::ApplicationWindow,
     panel: gtk::Box,
+    /// 요청한 앱의 아이콘. 얼굴을 확인하는 동안은 그 자리에 얼굴 인식 기호가 보인다
+    icon: gtk::Widget,
+    glyph: FaceGlyph,
+    face_timer: RefCell<Option<glib::SourceId>>,
     user: gtk::Entry,
     password: gtk::PasswordEntry,
     /// PAM이 보이는 글(일회용 코드 등)을 물을 때 쓰는 칸
@@ -685,7 +716,13 @@ impl Dialog {
             .css_classes(["auth-panel"])
             .build();
         let app = request.subject_pid.and_then(requesting_app);
-        panel.append(&requester_icon(app.as_ref(), &request.icon_name));
+        let icon = requester_icon(app.as_ref(), &request.icon_name);
+        panel.append(&icon);
+        let glyph = FaceGlyph::new(64);
+        glyph.set_halign(gtk::Align::Center);
+        glyph.set_visible(false);
+        glyph.add_css_class("auth-face");
+        panel.append(&glyph);
         let title = app
             .as_ref()
             .map(|(name, _)| name.clone())
@@ -792,6 +829,9 @@ impl Dialog {
             invocation: RefCell::new(Some(request.invocation)),
             window,
             panel,
+            icon,
+            glyph,
+            face_timer: RefCell::default(),
             user,
             password,
             answer,
@@ -955,6 +995,45 @@ impl Dialog {
             Event::Done(true) => self.finish(true),
             Event::Done(false) => self.failed(),
         }
+    }
+
+    /// 얼굴 확인의 상태를 아이콘 자리의 기호와 안내 줄로 보인다. 인식하지 못하면 잠시 뒤 아이콘으로 돌아가 암호를 받는다
+    fn show_face(self: &Rc<Self>, state: &str) {
+        if let Some(timer) = self.face_timer.take() {
+            timer.remove();
+        }
+        let (glyph, message, error) = match state {
+            "scanning" => (GlyphState::Scanning, "auth-face-scanning", false),
+            "match" => (GlyphState::Success, "auth-face-match", false),
+            "no-match" | "dark" => (GlyphState::Failure, "auth-face-no-match", true),
+            _ => {
+                self.hide_face();
+                return;
+            }
+        };
+        self.icon.set_visible(false);
+        self.glyph.set_visible(true);
+        self.glyph.set_state(glyph);
+        let text = self.tr.get(message);
+        self.glyph
+            .update_property(&[gtk::accessible::Property::Label(&text)]);
+        self.show_info(&text, error);
+        if glyph == GlyphState::Failure {
+            let weak = Rc::downgrade(self);
+            let timer = glib::timeout_add_local_once(FACE_FAILURE_SHOWN, move || {
+                if let Some(dialog) = weak.upgrade() {
+                    dialog.face_timer.take();
+                    dialog.hide_face();
+                    dialog.password.grab_focus();
+                }
+            });
+            self.face_timer.replace(Some(timer));
+        }
+    }
+
+    fn hide_face(&self) {
+        self.glyph.set_visible(false);
+        self.icon.set_visible(true);
     }
 
     fn show_info(&self, text: &str, error: bool) {

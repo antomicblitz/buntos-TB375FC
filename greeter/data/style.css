@@ -280,6 +280,59 @@ button.greeter-power:hover {
   opacity: 0.5;
 }
 
+/* 잠금 화면의 얼굴 인식 (greeter/src/lock/face.rs): 암호 칸 아래의 기호와 안내. 기호는 바탕화면 위의 흰색이고,
+ * 인식하면 초록, 못 하면 빨강이다(face/glyph의 CSS) */
+.lock-screen face-glyph {
+  color: var(--on-wallpaper);
+}
+
+.lock-face-row {
+  min-height: 40px;
+}
+
+button.lock-face-button {
+  min-width: 0;
+  min-height: 0;
+  padding: 4px;
+  border: none;
+  border-radius: var(--radius-capsule);
+  background: none;
+  box-shadow: none;
+}
+
+button.lock-face-button:hover {
+  background: var(--on-wallpaper-hover);
+}
+
+.lock-face-status {
+  font-size: var(--text-callout);
+  text-shadow: var(--on-wallpaper-shadow);
+}
+
+/* 확인하는 동안 오른쪽 위의 카메라 표시 (셸 메뉴 막대의 표시와 같다. 잠긴 동안 메뉴 막대는 그려지지 않는다) */
+.lock-camera {
+  min-width: 24px;
+  min-height: 16px;
+  margin: 6px 16px;
+  border-radius: var(--radius-capsule);
+  background: var(--green);
+  box-shadow: var(--on-wallpaper-shadow);
+  color: #ffffff;
+}
+
+.lock-camera image {
+  -gtk-icon-size: 12px;
+}
+
+@keyframes lock-camera-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.lock-camera.appear {
+  animation: lock-camera-in 200ms ease-out;
+}
+
 /* 잠금 화면(bunt-lock): 로그인 화면과 같은 모양이고 맨 아래의 다시 시작·시스템 종료가 없다(macOS의 화면 잠금).
  * 그 자리만큼 사진과 암호 칸을 올린다 */
 .lock-screen .greeter-account {

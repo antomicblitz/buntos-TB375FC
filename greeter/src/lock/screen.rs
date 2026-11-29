@@ -8,6 +8,8 @@
 //! - 암호가 틀리면 칸이 흔들리고, 다섯 번째부터는 잠시 기다려야 다시 칠 수 있다(macOS처럼 기다리는 시간이 늘어난다).
 //! - Esc는 친 암호를 지운다. 창은 닫히지 않는다(Alt+F4).
 //! - 암호 칸은 붙여넣기를 받지 않는다. 화면 키보드에도 단축 줄이 없다(keyboard/src/embed.rs).
+//! - 얼굴을 등록하고 사용자 및 그룹에서 화면 잠금 해제를 켰으면 암호 칸 아래에 얼굴 기호가 있고, 화면을 깨우면
+//!   얼굴을 확인한다(face.rs).
 
 use std::{
     cell::{Cell, RefCell},
@@ -24,6 +26,7 @@ use crate::{
     accounts::account_details,
     avatar, background,
     clock::clock,
+    face::{self, Face},
     pam::{self, Outcome, Secret},
     session_lock::SessionLock,
 };
@@ -94,6 +97,8 @@ pub struct LockScreen {
     /// 컴포지터가 잠겼다고 알렸다 (미리 보기는 처음부터 참)
     locked: Cell<bool>,
     announced: Cell<bool>,
+    /// 얼굴 인식 (얼굴 확인 서비스에 묻는다)
+    face: Rc<Face>,
 }
 
 /// 화면 하나의 창
@@ -129,6 +134,7 @@ impl LockScreen {
             real
         };
         let preview = lock.is_none();
+        let tr_for_face = tr.clone();
         let screen = Rc::new(Self {
             app: app.clone(),
             tr,
@@ -143,6 +149,13 @@ impl LockScreen {
             busy: Cell::new(false),
             locked: Cell::new(preview),
             announced: Cell::new(false),
+            face: Face::new(tr_for_face),
+        });
+        let weak = Rc::downgrade(&screen);
+        screen.face.on_match(move || {
+            if let Some(screen) = weak.upgrade() {
+                screen.face_matched();
+            }
         });
         screen.load_details();
         screen
@@ -169,6 +182,19 @@ impl LockScreen {
                 .build(),
         );
         window.set_child(Some(&overlay));
+        // 사람이 화면을 깨우거나 움직이면 얼굴을 확인한다 (face.rs). 입력은 그대로 아래로 간다
+        let activity = gtk::EventControllerLegacy::new();
+        activity.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        activity.connect_event(move |_, event| {
+            if let Some(screen) = weak.upgrade()
+                && face::is_activity(event)
+            {
+                screen.face.activity();
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(activity);
         let weak = Rc::downgrade(self);
         window.connect_is_active_notify(move |window| {
             if let Some(screen) = weak.upgrade()
@@ -206,6 +232,7 @@ impl LockScreen {
     /// 컴포지터가 잠겼다고 알렸다
     pub fn locked(self: &Rc<Self>) {
         self.locked.set(true);
+        self.face.locked();
         let active = self
             .main
             .borrow()
@@ -349,8 +376,11 @@ impl LockScreen {
             .halign(gtk::Align::Center)
             .css_classes(["greeter-account"])
             .build();
+        // 얼굴 인식: 암호 칸 아래의 기호와 안내, 확인하는 동안 오른쪽 위의 카메라 표시
+        let (face_row, camera) = self.face.widgets();
         account.append(&tile);
         account.append(&field);
+        account.append(&face_row);
         account.append(&message);
         view.append(&account);
         // 터치 모드에서는 화면 키보드가 아래에서 나오고 사진과 암호 칸이 위로 올라간다. 키보드 없는 태블릿에서도
@@ -360,6 +390,7 @@ impl LockScreen {
         view.set_vexpand(true);
         column.append(&view);
         overlay.add_overlay(&column);
+        overlay.add_overlay(&camera);
         bunt_keyboard::embed(
             window,
             overlay,
@@ -412,6 +443,10 @@ impl LockScreen {
             {
                 main.go
                     .set_visible(!entry.text().is_empty() && !screen.busy.get());
+                // 암호를 치기 시작했다: 얼굴 확인을 그만둔다
+                if !entry.text().is_empty() {
+                    screen.face.typing();
+                }
             }
         });
         // Esc는 친 암호를 지운다
@@ -483,6 +518,7 @@ impl LockScreen {
             Outcome::Accepted => {
                 eprintln!("bunt-lock: the password was accepted; unlocking");
                 self.failures.set(0);
+                self.face.password_unlocked();
                 match &self.lock {
                     Some(lock) => lock.unlock(),
                     None => self.app.quit(),
@@ -511,6 +547,15 @@ impl LockScreen {
         }
         if let Some(main) = self.main.borrow().as_ref() {
             main.entry.grab_focus();
+        }
+    }
+
+    /// 얼굴로 인식했다: 암호와 같이 잠금을 푼다
+    fn face_matched(&self) {
+        self.failures.set(0);
+        match &self.lock {
+            Some(lock) => lock.unlock(),
+            None => self.app.quit(),
         }
     }
 

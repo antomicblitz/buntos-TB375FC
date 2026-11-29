@@ -115,6 +115,9 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
     accessories.append(&change);
     password.append(&password_row);
 
+    // 얼굴 인식 (ADR-016): 로그인 암호 바로 아래
+    let face = super::face::build(context, &column);
+
     let others = group(&column, Some(&tr.get("users-others")), None);
     set_group_visible(&others, false);
 
@@ -141,6 +144,7 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
     page.load();
     page.load_others();
     keep_alive(&scroller, page);
+    keep_alive(&scroller, face);
     scroller.upcast()
 }
 

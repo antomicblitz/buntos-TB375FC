@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 얼굴 확인 서비스 (face/faced, ADR-016). 시스템 버스의 org.buntos.Face1로 활성화된다
+# (/usr/share/dbus-1/system-services/org.buntos.Face1.service). 등록한 얼굴은 StateDirectory에 root만 읽게 둔다.
+
+[Unit]
+Description=buntOS face recognition service
+
+[Service]
+Type=dbus
+BusName=org.buntos.Face1
+ExecStart=/usr/libexec/buntos/buntos-faced
+StateDirectory=buntos-face
+StateDirectoryMode=0700
+RuntimeDirectory=buntos-faced
+RuntimeDirectoryMode=0700
+# PAM(pam_unix)이 shadow를 읽고, 카메라 백엔드(2단계)가 /dev/media*, /dev/video*를 연다
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes

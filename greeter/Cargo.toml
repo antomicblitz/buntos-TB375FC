@@ -24,6 +24,8 @@ name = "bunt-lock"
 path = "src/lock/main.rs"
 
 [dependencies]
+# 잠금 화면의 얼굴 인식: 셸과 시스템 설정이 쓰는 것과 같은 얼굴 기호
+bunt-face-glyph = { path = "../face/glyph" }
 bunt-i18n = { path = "../i18n" }
 # 화면 키보드: 키보드 없는 태블릿에서 로그인·잠금 화면의 암호를 친다(셸이 그려지지 않을 때 뜨는 창이라 창 안에 넣는다)
 bunt-keyboard = { path = "../keyboard" }

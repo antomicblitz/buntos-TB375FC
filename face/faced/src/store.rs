@@ -1,0 +1,217 @@
+// SPDX-FileCopyrightText: 2026 buntOS contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! 사용자마다 등록한 모습과 쓰는 곳: `/var/lib/buntos-face/<uid>/face.toml` (폴더 0700, 파일 0600, root만 읽는다).
+//! 얼굴 사진과 프레임은 두지 않는다. 카메라 백엔드는 얼굴 특징을 같은 폴더에 둔다(2단계).
+
+use std::{
+    fs, io,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+
+/// 기본 모습 말고 더 둘 수 있는 모습의 수
+pub const MAX_EXTRAS: usize = 3;
+
+/// 얼굴 인식을 쓰는 곳
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Usage {
+    pub unlock: bool,
+    pub sudo: bool,
+    /// 관리자 인증(polkit). 켜면 모든 관리자 작업을 얼굴로 허락하므로 처음에는 끈다(ADR-016의 정할 것 5)
+    pub admin: bool,
+}
+
+impl Default for Usage {
+    fn default() -> Self {
+        Self {
+            unlock: true,
+            sudo: true,
+            admin: false,
+        }
+    }
+}
+
+impl Usage {
+    pub fn get(&self, purpose: &str) -> Option<bool> {
+        match purpose {
+            "unlock" => Some(self.unlock),
+            "sudo" => Some(self.sudo),
+            "admin" => Some(self.admin),
+            _ => None,
+        }
+    }
+
+    pub fn set(&mut self, purpose: &str, enabled: bool) -> bool {
+        let slot = match purpose {
+            "unlock" => &mut self.unlock,
+            "sudo" => &mut self.sudo,
+            "admin" => &mut self.admin,
+            _ => return false,
+        };
+        *slot = enabled;
+        true
+    }
+}
+
+/// 등록한 모습 하나
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Appearance {
+    /// "base" 또는 "extra-1"~"extra-3"
+    pub id: String,
+    /// "base" 또는 "extra"
+    pub kind: String,
+    /// 등록한 때 (유닉스 초)
+    pub created: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct UserData {
+    #[serde(default)]
+    pub usage: Usage,
+    #[serde(default, rename = "appearance")]
+    pub appearances: Vec<Appearance>,
+}
+
+impl UserData {
+    pub fn enrolled(&self) -> bool {
+        self.appearances
+            .iter()
+            .any(|appearance| appearance.kind == "base")
+    }
+
+    pub fn extras(&self) -> usize {
+        self.appearances
+            .iter()
+            .filter(|appearance| appearance.kind == "extra")
+            .count()
+    }
+
+    /// 새 모습의 ID. 기본 모습은 "base", 추가 모습은 비어 있는 가장 작은 "extra-N"이다. 둘 수 없으면 None
+    pub fn next_id(&self, alternate: bool) -> Option<String> {
+        if !alternate {
+            return (!self.enrolled()).then(|| "base".to_owned());
+        }
+        if !self.enrolled() || self.extras() >= MAX_EXTRAS {
+            return None;
+        }
+        (1..=MAX_EXTRAS).map(|n| format!("extra-{n}")).find(|id| {
+            self.appearances
+                .iter()
+                .all(|appearance| &appearance.id != id)
+        })
+    }
+
+    pub fn add(&mut self, id: String) {
+        let kind = if id == "base" { "base" } else { "extra" };
+        self.appearances.push(Appearance {
+            id,
+            kind: kind.to_owned(),
+            created: now(),
+        });
+    }
+}
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    pub fn new(dir: &str) -> Self {
+        Self {
+            dir: PathBuf::from(dir),
+        }
+    }
+
+    fn user_dir(&self, uid: u32) -> PathBuf {
+        self.dir.join(uid.to_string())
+    }
+
+    pub fn load(&self, uid: u32) -> UserData {
+        let path = self.user_dir(uid).join("face.toml");
+        match fs::read_to_string(&path) {
+            Ok(text) => toml::from_str(&text).unwrap_or_else(|err| {
+                eprintln!("buntos-faced: {}: {err}", path.display());
+                UserData::default()
+            }),
+            Err(_) => UserData::default(),
+        }
+    }
+
+    pub fn save(&self, uid: u32, data: &UserData) -> io::Result<()> {
+        let dir = self.user_dir(uid);
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        let text = toml::to_string(data).map_err(io::Error::other)?;
+        let temporary = dir.join("face.toml.tmp");
+        {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&temporary)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+        }
+        fs::rename(&temporary, dir.join("face.toml"))
+    }
+
+    /// 그 사용자의 모습과 설정을 모두 지운다
+    pub fn delete_all(&self, uid: u32) -> io::Result<()> {
+        match fs::remove_dir_all(self.user_dir(uid)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+}
+
+pub fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appearances_take_the_lowest_free_slot_up_to_three_extras() {
+        let mut data = UserData::default();
+        assert_eq!(data.next_id(true), None, "no extra before the base");
+        assert_eq!(data.next_id(false).as_deref(), Some("base"));
+        data.add("base".into());
+        assert_eq!(data.next_id(false), None, "one base only");
+        for expected in ["extra-1", "extra-2", "extra-3"] {
+            let id = data.next_id(true).unwrap();
+            assert_eq!(id, expected);
+            data.add(id);
+        }
+        assert_eq!(data.next_id(true), None, "three extras at most");
+        data.appearances
+            .retain(|appearance| appearance.id != "extra-2");
+        assert_eq!(data.next_id(true).as_deref(), Some("extra-2"));
+    }
+
+    #[test]
+    fn the_file_round_trips_and_keeps_the_usage() {
+        let dir = std::env::temp_dir().join(format!("buntos-faced-test-{}", std::process::id()));
+        let store = Store::new(dir.to_str().unwrap());
+        let mut data = UserData::default();
+        data.add("base".into());
+        data.usage.set("admin", true);
+        store.save(1000, &data).unwrap();
+        assert_eq!(store.load(1000), data);
+        store.delete_all(1000).unwrap();
+        assert_eq!(store.load(1000), UserData::default());
+        let _ = fs::remove_dir_all(dir);
+    }
+}

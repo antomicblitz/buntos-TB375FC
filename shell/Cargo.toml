@@ -13,6 +13,8 @@ publish.workspace = true
 [dependencies]
 # AI 접근 요청 창: 에이전트 데몬의 요청 기록과 접근 정책을 읽는다
 bunt-access = { path = "../access" }
+# 얼굴 인식 기호: 확인 판과 관리자 인증 창 (시스템 설정, 잠금 화면과 같이 쓴다)
+bunt-face-glyph = { path = "../face/glyph" }
 bunt-i18n = { path = "../i18n" }
 # 화면 키보드 (bunt-osk 창). 로그인·잠금 화면과 같은 키보드를 쓴다
 bunt-keyboard = { path = "../keyboard" }

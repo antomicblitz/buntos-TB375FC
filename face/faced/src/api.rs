@@ -1,0 +1,847 @@
+// SPDX-FileCopyrightText: 2026 buntOS contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `org.buntos.Face1` (README.md). 모든 메서드는 부른 프로세스의 사용자(D-Bus가 알려 주는 uid)에 대해 동작하고,
+//! 신호는 부른 프로세스에만 보낸다. 카메라는 한 번에 한 일만 쓴다.
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
+
+use async_io::Timer;
+use zbus::{
+    Connection, fdo, interface,
+    message::Header,
+    names::{BusName, OwnedUniqueName},
+};
+
+use crate::{
+    Backend, INTERFACE, OBJECT_PATH, fake,
+    pam::{self, Outcome, Secret},
+    rules::Rules,
+    store::Store,
+};
+
+#[derive(zbus::DBusError, Debug)]
+#[zbus(prefix = "org.buntos.Face1.Error")]
+pub enum Error {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    /// 얼굴 인식을 쓸 수 없다 (카메라나 엔진이 없다)
+    Unavailable(String),
+    WrongPassword(String),
+    NotEnrolled(String),
+    AlreadyEnrolled(String),
+    TooManyAppearances(String),
+    NoSuchAppearance(String),
+    /// 카메라를 다른 일이 쓰고 있다
+    Busy(String),
+    NoSuchSession(String),
+    InvalidArgs(String),
+    Failed(String),
+}
+
+impl From<fdo::Error> for Error {
+    fn from(err: fdo::Error) -> Self {
+        Self::ZBus(err.into())
+    }
+}
+
+pub struct Face {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    backend: Backend,
+    store: Store,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    /// 카메라를 쥔 일
+    camera: Option<Camera>,
+    sessions: HashMap<String, Session>,
+    rules: HashMap<u32, Rules>,
+    /// 다른 프로그램의 확인을 받아 보는 셸 (WatchRequests)
+    watchers: Vec<(OwnedUniqueName, u32)>,
+    next: u64,
+}
+
+struct Camera {
+    session: String,
+    purpose: String,
+}
+
+struct Session {
+    owner: OwnedUniqueName,
+    cancel: Arc<AtomicBool>,
+    resume: Option<async_channel::Sender<()>>,
+    /// 부른 프로세스가 버스를 떠나도 이어 간다 (SimulateRequest: 다른 프로그램의 확인을 흉내 내므로 부른 시험 도구가
+    /// 곧 끝나도 된다)
+    detached: bool,
+}
+
+/// 부른 프로세스의 uid와 버스 이름
+async fn caller(
+    header: &Header<'_>,
+    connection: &Connection,
+) -> Result<(u32, OwnedUniqueName), Error> {
+    let sender = header
+        .sender()
+        .ok_or_else(|| Error::Failed("the message has no sender".into()))?;
+    let uid = fdo::DBusProxy::new(connection)
+        .await?
+        .get_connection_unix_user(BusName::Unique(sender.clone()))
+        .await?;
+    Ok((uid, OwnedUniqueName::from(sender.to_owned())))
+}
+
+/// 카메라 속성이 바뀌었다고 알린다 (셸의 메뉴 막대 표시)
+async fn notify_camera(connection: Connection) {
+    let Ok(interface) = connection
+        .object_server()
+        .interface::<_, Face>(OBJECT_PATH)
+        .await
+    else {
+        return;
+    };
+    let emitter = interface.signal_emitter();
+    let face = interface.get().await;
+    let _ = face.camera_in_use_changed(emitter).await;
+    let _ = face.camera_purpose_changed(emitter).await;
+}
+
+/// 한 일의 신호를 그 일을 부른 프로세스에 보낸다
+struct Reporter {
+    connection: Connection,
+    owner: OwnedUniqueName,
+    session: String,
+}
+
+impl Reporter {
+    async fn enroll(&self, step: &str, progress: f64, hint: &str, (yaw, pitch): (f64, f64)) {
+        let body = (self.session.as_str(), step, progress, hint, yaw, pitch);
+        let _ = self
+            .connection
+            .emit_signal(
+                Some(self.owner.as_str()),
+                OBJECT_PATH,
+                INTERFACE,
+                "EnrollStatus",
+                &body,
+            )
+            .await;
+    }
+
+    async fn verify(&self, state: &str, detail: &str, seconds: f64) {
+        let body = (self.session.as_str(), state, detail, seconds);
+        let _ = self
+            .connection
+            .emit_signal(
+                Some(self.owner.as_str()),
+                OBJECT_PATH,
+                INTERFACE,
+                "VerifyStatus",
+                &body,
+            )
+            .await;
+    }
+}
+
+impl Inner {
+    fn available(&self) -> Result<(), Error> {
+        match self.backend {
+            Backend::Fake => Ok(()),
+            Backend::None(reason) => Err(Error::Unavailable(reason.into())),
+        }
+    }
+
+    /// 새 일을 만들고 카메라를 쥔다. 카메라를 다른 일이 쓰고 있으면 Busy
+    fn begin(
+        &self,
+        prefix: &str,
+        purpose: &str,
+        owner: &OwnedUniqueName,
+        resume: Option<async_channel::Sender<()>>,
+    ) -> Result<(String, Arc<AtomicBool>), Error> {
+        let mut state = self.state.lock().unwrap();
+        if state.camera.is_some() {
+            return Err(Error::Busy("the camera is in use".into()));
+        }
+        state.next += 1;
+        let session = format!("{prefix}-{}", state.next);
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.camera = Some(Camera {
+            session: session.clone(),
+            purpose: purpose.to_owned(),
+        });
+        state.sessions.insert(
+            session.clone(),
+            Session {
+                owner: owner.clone(),
+                cancel: cancel.clone(),
+                resume,
+                detached: false,
+            },
+        );
+        Ok((session, cancel))
+    }
+
+    /// 일을 끝내고 카메라를 놓는다
+    fn finish(&self, session: &str) {
+        let mut state = self.state.lock().unwrap();
+        if state
+            .camera
+            .as_ref()
+            .is_some_and(|camera| camera.session == session)
+        {
+            state.camera = None;
+        }
+        state.sessions.remove(session);
+    }
+
+    fn rules<T>(&self, uid: u32, f: impl FnOnce(&mut Rules) -> T) -> T {
+        f(self.state.lock().unwrap().rules.entry(uid).or_default())
+    }
+
+    /// 로그인 암호를 PAM으로 확인한다. 맞으면 규칙의 시계를 되돌린다
+    async fn check_password(&self, uid: u32, password: &str) -> Result<(), Error> {
+        let user = pam::user_name(uid)
+            .ok_or_else(|| Error::Failed(format!("there is no account for uid {uid}")))?;
+        let secret = Secret::new(password);
+        match blocking::unblock(move || pam::authenticate(&user, &secret)).await {
+            Outcome::Accepted => {
+                self.rules(uid, Rules::password_used);
+                Ok(())
+            }
+            Outcome::Rejected => Err(Error::WrongPassword("the password is not correct".into())),
+            Outcome::Failed(why) => Err(Error::Failed(why)),
+        }
+    }
+}
+
+impl Face {
+    pub fn new(backend: Backend, store: Store) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                backend,
+                store,
+                state: Mutex::default(),
+            }),
+        }
+    }
+
+    /// 그 일을 시작한 프로세스만 그 일을 이어 가거나 그만둔다
+    fn owned_session(&self, session: &str, owner: &OwnedUniqueName) -> Result<(), Error> {
+        let state = self.inner.state.lock().unwrap();
+        match state.sessions.get(session) {
+            Some(found) if &found.owner == owner => Ok(()),
+            _ => Err(Error::NoSuchSession(session.to_owned())),
+        }
+    }
+
+    fn cancel_session(&self, session: &str) {
+        let state = self.inner.state.lock().unwrap();
+        if let Some(found) = state.sessions.get(session) {
+            found.cancel();
+        }
+    }
+
+    /// 프로세스가 버스를 떠났다: 그 프로세스가 시작한 일을 그만두고(카메라를 끈다) 받아 보기를 지운다.
+    /// 등록하던 시스템 설정이 죽어도 카메라가 제한 시간까지 켜져 있지 않게 한다
+    pub fn client_left(&self, name: &str) {
+        let mut state = self.inner.state.lock().unwrap();
+        state
+            .watchers
+            .retain(|(watcher, _)| watcher.as_str() != name);
+        for session in state.sessions.values() {
+            if session.owner.as_str() == name && !session.detached {
+                session.cancel();
+            }
+        }
+    }
+}
+
+impl Session {
+    fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        if let Some(resume) = &self.resume {
+            let _ = resume.try_send(());
+        }
+    }
+}
+
+#[interface(name = "org.buntos.Face1")]
+impl Face {
+    #[zbus(property)]
+    fn available(&self) -> bool {
+        self.inner.available().is_ok()
+    }
+
+    #[zbus(property)]
+    fn backend(&self) -> String {
+        self.inner.backend.name().to_owned()
+    }
+
+    #[zbus(property)]
+    fn reason(&self) -> String {
+        match self.inner.backend {
+            Backend::None(reason) => reason.to_owned(),
+            Backend::Fake => String::new(),
+        }
+    }
+
+    #[zbus(property)]
+    fn camera_in_use(&self) -> bool {
+        self.inner.state.lock().unwrap().camera.is_some()
+    }
+
+    #[zbus(property)]
+    fn camera_purpose(&self) -> String {
+        self.inner
+            .state
+            .lock()
+            .unwrap()
+            .camera
+            .as_ref()
+            .map(|camera| camera.purpose.clone())
+            .unwrap_or_default()
+    }
+
+    /// (등록했는가, 모습 목록(ID, 종류, 등록한 때), 쓰는 곳)
+    async fn get_enrollment(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(bool, Vec<(String, String, i64)>, HashMap<String, bool>), Error> {
+        let (uid, _) = caller(&header, connection).await?;
+        let data = self.inner.store.load(uid);
+        let appearances = data
+            .appearances
+            .iter()
+            .map(|appearance| {
+                (
+                    appearance.id.clone(),
+                    appearance.kind.clone(),
+                    appearance.created,
+                )
+            })
+            .collect();
+        let usage = HashMap::from([
+            ("unlock".to_owned(), data.usage.unlock),
+            ("sudo".to_owned(), data.usage.sudo),
+            ("admin".to_owned(), data.usage.admin),
+        ]);
+        Ok((data.enrolled(), appearances, usage))
+    }
+
+    async fn set_usage(
+        &self,
+        purpose: String,
+        enabled: bool,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let (uid, _) = caller(&header, connection).await?;
+        let mut data = self.inner.store.load(uid);
+        if !data.usage.set(&purpose, enabled) {
+            return Err(Error::InvalidArgs(format!("unknown purpose {purpose:?}")));
+        }
+        self.inner
+            .store
+            .save(uid, &data)
+            .map_err(|err| Error::Failed(err.to_string()))
+    }
+
+    /// 로그인 암호를 확인한 뒤 등록을 시작한다. `alternate`면 추가 모습이다
+    async fn start_enroll(
+        &self,
+        password: String,
+        alternate: bool,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<String, Error> {
+        self.inner.available()?;
+        let (uid, owner) = caller(&header, connection).await?;
+        let data = self.inner.store.load(uid);
+        let Some(id) = data.next_id(alternate) else {
+            return Err(if !alternate {
+                Error::AlreadyEnrolled("the base appearance exists; add an alternate one".into())
+            } else if !data.enrolled() {
+                Error::NotEnrolled("enroll the base appearance first".into())
+            } else {
+                Error::TooManyAppearances("three alternate appearances at most".into())
+            });
+        };
+        self.inner.check_password(uid, &password).await?;
+        let (sender, receiver) = async_channel::bounded(1);
+        let (session, cancel) = self.inner.begin("enroll", "enroll", &owner, Some(sender))?;
+        let reporter = Reporter {
+            connection: connection.clone(),
+            owner,
+            session: session.clone(),
+        };
+        let inner = self.inner.clone();
+        let task_connection = connection.clone();
+        connection
+            .executor()
+            .spawn(
+                async move {
+                    notify_camera(task_connection.clone()).await;
+                    run_enroll(&inner, &reporter, uid, id, &cancel, &receiver).await;
+                    inner.finish(&reporter.session);
+                    notify_camera(task_connection).await;
+                },
+                "enroll",
+            )
+            .detach();
+        Ok(session)
+    }
+
+    /// 첫 번째 스캔 뒤 두 번째 스캔을 시작한다
+    async fn continue_enroll(
+        &self,
+        session: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let (_, owner) = caller(&header, connection).await?;
+        self.owned_session(&session, &owner)?;
+        let state = self.inner.state.lock().unwrap();
+        if let Some(resume) = state
+            .sessions
+            .get(&session)
+            .and_then(|found| found.resume.as_ref())
+        {
+            let _ = resume.try_send(());
+        }
+        Ok(())
+    }
+
+    async fn cancel_enroll(
+        &self,
+        session: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let (_, owner) = caller(&header, connection).await?;
+        self.owned_session(&session, &owner)?;
+        self.cancel_session(&session);
+        Ok(())
+    }
+
+    /// 추가 모습 하나를 지운다. 기본 모습은 DeleteAll로만 지운다
+    async fn delete_appearance(
+        &self,
+        id: String,
+        password: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let (uid, _) = caller(&header, connection).await?;
+        if id == "base" {
+            return Err(Error::InvalidArgs(
+                "the base appearance is removed with DeleteAll".into(),
+            ));
+        }
+        let mut data = self.inner.store.load(uid);
+        if !data
+            .appearances
+            .iter()
+            .any(|appearance| appearance.id == id)
+        {
+            return Err(Error::NoSuchAppearance(id));
+        }
+        self.inner.check_password(uid, &password).await?;
+        data.appearances.retain(|appearance| appearance.id != id);
+        self.inner
+            .store
+            .save(uid, &data)
+            .map_err(|err| Error::Failed(err.to_string()))
+    }
+
+    async fn delete_all(
+        &self,
+        password: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let (uid, _) = caller(&header, connection).await?;
+        self.inner.check_password(uid, &password).await?;
+        self.inner
+            .store
+            .delete_all(uid)
+            .map_err(|err| Error::Failed(err.to_string()))
+    }
+
+    /// 한 번 확인한다. `purpose`는 "test"(시스템 설정)나 "unlock"(잠금 화면)이다
+    async fn start_verify(
+        &self,
+        purpose: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<String, Error> {
+        self.inner.available()?;
+        if purpose != "test" && purpose != "unlock" {
+            return Err(Error::InvalidArgs(format!("unknown purpose {purpose:?}")));
+        }
+        let (uid, owner) = caller(&header, connection).await?;
+        let data = self.inner.store.load(uid);
+        if !data.enrolled() {
+            return Err(Error::NotEnrolled("no face is enrolled".into()));
+        }
+        // 시험은 무엇도 풀지 않으므로 규칙을 보지 않고 실패도 세지 않는다
+        let counts = purpose != "test";
+        if counts && data.usage.get(&purpose) == Some(false) {
+            return Err(Error::Unavailable(format!(
+                "face recognition is off for {purpose}"
+            )));
+        }
+        let required = if counts {
+            self.inner.rules(uid, |rules| rules.password_required())
+        } else {
+            None
+        };
+        if let Some(reason) = required {
+            // 카메라를 켜지 않고 암호를 받으라고 한다
+            let mut state = self.inner.state.lock().unwrap();
+            state.next += 1;
+            let session = format!("verify-{}", state.next);
+            drop(state);
+            let reporter = Reporter {
+                connection: connection.clone(),
+                owner,
+                session: session.clone(),
+            };
+            connection
+                .executor()
+                .spawn(
+                    async move { reporter.verify("password-required", reason, 0.0).await },
+                    "verify",
+                )
+                .detach();
+            return Ok(session);
+        }
+        let (session, cancel) = self.inner.begin("verify", &purpose, &owner, None)?;
+        let reporter = Reporter {
+            connection: connection.clone(),
+            owner,
+            session: session.clone(),
+        };
+        let inner = self.inner.clone();
+        let task_connection = connection.clone();
+        connection
+            .executor()
+            .spawn(
+                async move {
+                    notify_camera(task_connection.clone()).await;
+                    run_verify(&inner, &reporter, uid, counts, &cancel).await;
+                    inner.finish(&reporter.session);
+                    notify_camera(task_connection).await;
+                },
+                "verify",
+            )
+            .detach();
+        Ok(session)
+    }
+
+    async fn cancel_verify(
+        &self,
+        session: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let (_, owner) = caller(&header, connection).await?;
+        self.owned_session(&session, &owner)?;
+        self.cancel_session(&session);
+        Ok(())
+    }
+
+    /// 이 사용자가 방금 암호로 인증했다 (셸 시작, 암호로 푼 잠금 화면)
+    async fn note_password(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let (uid, _) = caller(&header, connection).await?;
+        self.inner.rules(uid, Rules::password_used);
+        Ok(())
+    }
+
+    /// 이 사용자에게 오는 다른 프로그램의 확인을 RequestStatus로 받는다 (셸의 확인 판)
+    async fn watch_requests(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let (uid, owner) = caller(&header, connection).await?;
+        let mut state = self.inner.state.lock().unwrap();
+        if !state.watchers.iter().any(|(name, _)| name == &owner) {
+            state.watchers.push((owner, uid));
+        }
+        Ok(())
+    }
+
+    /// 가짜 백엔드에만 있다: sudo나 관리자 인증이 얼굴을 묻는 것처럼 셸의 확인 판을 띄운다 (e2e, 화면 개발)
+    async fn simulate_request(
+        &self,
+        purpose: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<String, Error> {
+        if self.inner.backend != Backend::Fake {
+            return Err(Error::Unavailable(
+                "only the fake backend simulates requests".into(),
+            ));
+        }
+        if purpose != "sudo" && purpose != "admin" {
+            return Err(Error::InvalidArgs(format!("unknown purpose {purpose:?}")));
+        }
+        let (uid, owner) = caller(&header, connection).await?;
+        let (session, cancel) = self.inner.begin("request", &purpose, &owner, None)?;
+        if let Some(found) = self.inner.state.lock().unwrap().sessions.get_mut(&session) {
+            found.detached = true;
+        }
+        let watchers: Vec<OwnedUniqueName> = self
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .watchers
+            .iter()
+            .filter(|(_, watcher_uid)| *watcher_uid == uid)
+            .map(|(name, _)| name.clone())
+            .collect();
+        let inner = self.inner.clone();
+        let task_connection = connection.clone();
+        let task_session = session.clone();
+        connection
+            .executor()
+            .spawn(
+                async move {
+                    notify_camera(task_connection.clone()).await;
+                    let send = |state: &'static str| {
+                        let connection = task_connection.clone();
+                        let watchers = watchers.clone();
+                        let session = task_session.clone();
+                        let purpose = purpose.clone();
+                        async move {
+                            for watcher in &watchers {
+                                let _ = connection
+                                    .emit_signal(
+                                        Some(watcher.as_str()),
+                                        OBJECT_PATH,
+                                        INTERFACE,
+                                        "RequestStatus",
+                                        &(session.as_str(), purpose.as_str(), state),
+                                    )
+                                    .await;
+                            }
+                        }
+                    };
+                    send("scanning").await;
+                    let start = Instant::now();
+                    while start.elapsed() < fake::VERIFY_FOR * 2 && !cancel.load(Ordering::SeqCst) {
+                        Timer::after(fake::TICK).await;
+                    }
+                    let outcome = match fake::script().verify.as_deref() {
+                        Some("no-match") => "no-match",
+                        Some("dark") => "dark",
+                        _ => "match",
+                    };
+                    send(outcome).await;
+                    inner.finish(&task_session);
+                    notify_camera(task_connection).await;
+                },
+                "request",
+            )
+            .detach();
+        Ok(session)
+    }
+}
+
+/// 가짜 등록의 시간표: 위치 맞추기 → 정면 → 고개 돌리기 → 쉼 → 고개 돌리기 → 끝
+async fn run_enroll(
+    inner: &Inner,
+    reporter: &Reporter,
+    uid: u32,
+    id: String,
+    cancel: &AtomicBool,
+    resume: &async_channel::Receiver<()>,
+) {
+    let script = fake::script();
+    let problem = script.enroll.as_deref().filter(|problem| *problem != "ok");
+    let cancelled = || cancel.load(Ordering::SeqCst);
+    let start = Instant::now();
+    loop {
+        if cancelled() {
+            reporter.enroll("cancelled", 0.0, "ok", (0.0, 0.0)).await;
+            return;
+        }
+        let elapsed = start.elapsed();
+        let hint = fake::position_hint(elapsed, problem);
+        reporter.enroll("position", 0.0, hint, (0.0, 0.0)).await;
+        if problem.is_some() {
+            if elapsed >= fake::PROBLEM_LIMIT {
+                reporter.enroll("failed", 0.0, hint, (0.0, 0.0)).await;
+                return;
+            }
+        } else if elapsed >= fake::POSITION_FOR {
+            break;
+        }
+        Timer::after(fake::TICK).await;
+    }
+    let front = Instant::now();
+    while front.elapsed() < fake::FRONT_FOR {
+        if cancelled() {
+            reporter.enroll("cancelled", 0.0, "ok", (0.0, 0.0)).await;
+            return;
+        }
+        reporter.enroll("front", 0.0, "ok", (0.0, 0.0)).await;
+        Timer::after(fake::TICK).await;
+    }
+    if !turn(reporter, "turn1", cancel).await {
+        reporter.enroll("cancelled", 0.0, "ok", (0.0, 0.0)).await;
+        return;
+    }
+    reporter.enroll("pause", 1.0, "ok", (0.0, 0.0)).await;
+    let pause = Instant::now();
+    loop {
+        if cancelled() {
+            reporter.enroll("cancelled", 0.0, "ok", (0.0, 0.0)).await;
+            return;
+        }
+        if resume.try_recv().is_ok() {
+            break;
+        }
+        if pause.elapsed() >= fake::PAUSE_LIMIT {
+            reporter.enroll("failed", 0.0, "ok", (0.0, 0.0)).await;
+            return;
+        }
+        Timer::after(fake::TICK).await;
+    }
+    if !turn(reporter, "turn2", cancel).await {
+        reporter.enroll("cancelled", 0.0, "ok", (0.0, 0.0)).await;
+        return;
+    }
+    let mut data = inner.store.load(uid);
+    data.add(id);
+    match inner.store.save(uid, &data) {
+        Ok(()) => reporter.enroll("done", 1.0, "ok", (0.0, 0.0)).await,
+        Err(err) => {
+            eprintln!("buntos-faced: cannot store the appearance of uid {uid}: {err}");
+            reporter.enroll("failed", 1.0, "ok", (0.0, 0.0)).await;
+        }
+    }
+}
+
+/// 고개를 한 바퀴 돌리는 동안 채운 몫과 고개 방향을 낸다. 그만두면 false
+async fn turn(reporter: &Reporter, step: &str, cancel: &AtomicBool) -> bool {
+    let start = Instant::now();
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        let progress = (start.elapsed().as_secs_f64() / fake::TURN_FOR.as_secs_f64()).min(1.0);
+        reporter
+            .enroll(step, progress, "ok", fake::turn_pose(progress))
+            .await;
+        if progress >= 1.0 {
+            return true;
+        }
+        Timer::after(fake::TICK).await;
+    }
+}
+
+/// 가짜 확인: 잠시 살핀 뒤 시간표의 결과를 낸다
+async fn run_verify(
+    inner: &Inner,
+    reporter: &Reporter,
+    uid: u32,
+    counts: bool,
+    cancel: &AtomicBool,
+) {
+    reporter.verify("scanning", "", 0.0).await;
+    let start = Instant::now();
+    while start.elapsed() < fake::VERIFY_FOR {
+        if cancel.load(Ordering::SeqCst) {
+            reporter.verify("cancelled", "", 0.0).await;
+            return;
+        }
+        Timer::after(fake::TICK).await;
+    }
+    let seconds = start.elapsed().as_secs_f64();
+    match fake::script().verify.as_deref() {
+        Some("no-match") => {
+            if counts {
+                inner.rules(uid, Rules::failed);
+            }
+            reporter.verify("no-match", "", seconds).await;
+        }
+        Some("dark") => reporter.verify("dark", "", seconds).await,
+        _ => {
+            if counts {
+                inner.rules(uid, Rules::succeeded);
+            }
+            reporter.verify("match", "base", seconds).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_that_leaves_loses_its_work() {
+        let dir = std::env::temp_dir().join(format!("buntos-faced-test-{}", std::process::id()));
+        let face = Face::new(Backend::Fake, Store::new(dir.to_str().unwrap()));
+        let owner = OwnedUniqueName::try_from(":1.42").unwrap();
+        let other = OwnedUniqueName::try_from(":1.43").unwrap();
+        let (_, cancel) = face.inner.begin("verify", "unlock", &owner, None).unwrap();
+        face.inner
+            .state
+            .lock()
+            .unwrap()
+            .watchers
+            .push((owner.clone(), 1000));
+        face.inner
+            .state
+            .lock()
+            .unwrap()
+            .watchers
+            .push((other.clone(), 1000));
+
+        face.client_left(":1.43");
+        assert!(!cancel.load(Ordering::SeqCst));
+        face.client_left(":1.42");
+        assert!(cancel.load(Ordering::SeqCst));
+        let state = face.inner.state.lock().unwrap();
+        assert_eq!(state.watchers.len(), 0);
+    }
+
+    #[test]
+    fn a_simulated_request_outlives_the_tool_that_asked() {
+        let dir = std::env::temp_dir().join(format!("buntos-faced-test-d-{}", std::process::id()));
+        let face = Face::new(Backend::Fake, Store::new(dir.to_str().unwrap()));
+        let owner = OwnedUniqueName::try_from(":1.50").unwrap();
+        let (session, cancel) = face.inner.begin("request", "sudo", &owner, None).unwrap();
+        face.inner
+            .state
+            .lock()
+            .unwrap()
+            .sessions
+            .get_mut(&session)
+            .unwrap()
+            .detached = true;
+
+        face.client_left(":1.50");
+        assert!(!cancel.load(Ordering::SeqCst));
+    }
+}
