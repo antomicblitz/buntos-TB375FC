@@ -117,7 +117,9 @@ buntOS 이미지는 공통 레시피(`image/`)에 이 폴더의 `mkosi.conf`를 
 1. 커널 꾸러미: `kernel/tb375fc/build.sh image`(출력 `~/buntos-build/tb375fc/deb/`)
 2. Mesa 꾸러미: `bsp/lenovo-tb375fc/mesa/build.sh`(출력 `~/buntos-build/tb375fc/mesa-deb/`). 처음 약 20분, 디스크 약 5GB다. 판이 그대로면 다시 돌리지 않아도 된다
 3. UPower 꾸러미: `bsp/lenovo-tb375fc/upower/build.sh`(출력 `~/buntos-build/tb375fc/upower-deb/`). 처음 몇 분 걸리고, 판이 그대로면 다시 돌리지 않아도 된다
-4. 이미지: `tools/image/build.sh lenovo-tb375fc`. 맥 여유가 30GB 이상일 때 한다(자체 컴포넌트를 cargo로 빌드하고 mkosi가 최대 약 14GB를 쓴다)
+4. VA-API 드라이버 꾸러미: `bsp/lenovo-tb375fc/vaapi/build.sh`(출력 `~/buntos-build/tb375fc/vaapi-deb/`)
+5. libcamera 꾸러미: `bsp/lenovo-tb375fc/libcamera/build.sh`(출력 `~/buntos-build/tb375fc/libcamera-deb/`)
+6. 이미지: `tools/image/build.sh lenovo-tb375fc`. 맥 여유가 30GB 이상일 때 한다(자체 컴포넌트를 cargo로 빌드하고 mkosi가 최대 약 14GB를 쓴다)
 
 - 공통 레시피의 `Bootable=yes`, `Bootloader=systemd-boot`는 보드 프로필에서 바꿀 수 없다(mkosi가 보드 프로필을 먼저 읽는다). 그래서 이미지에는 ESP, systemd-boot, UKI가 그대로 생긴다. U-Boot로 EFI 부팅을 하게 되면(설계안 D3) 그대로 쓴다.
 - 커널 꾸러미는 커널을 `/boot/vmlinuz-<판>`에 두고, mkosi가 그것을 `/usr/lib/modules/<판>/vmlinuz`로 복사해 UKI를 만든다.

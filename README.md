@@ -72,21 +72,24 @@ These were tested on the device.
 | Wireless | Wi-Fi works on 2.4 and 5 GHz (station mode, WPA2) through a new mt76 variant for the MT6897 connectivity subsystem. Bluetooth works with AirPods and a BLE keyboard. |
 | Audio | The four speakers and the built-in microphone work through PipeWire. |
 | Video | Hardware video decoding runs on the stock video firmware: a stateful V4L2 decoder for H.264, HEVC, VP9 and AV1 up to 4K, and a VA-API driver that lets Firefox play VP9 in hardware. 1440p60 plays through; 4K60 drops a few frames. |
-| Power | USB-C charging, including PPS direct charging at about 40 W, and the battery gauge. The tablet keeps charging while asleep. Other power features that work: suspend-to-idle with power-key wake, a 10-second forced power-off, CPU idle states and thermal throttling. |
+| Camera | The front camera (SmartSens SC820CS) streams 1632×1224 at 30 fps through new sensor, seninf and camsv drivers and libcamera with its software ISP. Face unlock uses it on the lock screen. You add your face in System Settings › Users & Groups, and the first unlock after a restart still needs the password. |
+| Power | USB-C charging, including PPS direct charging at about 40 W, and the battery gauge. The tablet keeps charging while asleep. Other power features that work: suspend-to-idle with wake by the power key or the RTC, a 10-second forced power-off, CPU idle states and thermal throttling. |
 | Desktop | The buntOS compositor, shell, settings and on-screen keyboard run, with Korean input. So do the usual apps (Firefox, Files, Terminal and others). |
 
 ## Not done yet
 
 - **Input and ports:**
-  - Pen input on the desktop: the compositor does not use pen events yet, and the pen reports nothing at 144 Hz.
+  - Pen input on the desktop: the compositor does not use pen events yet, and the pen reports nothing at 144 Hz. An outside contributor's findings on the pen are in [docs/tb375fc/pen-investigation.md](docs/tb375fc/pen-investigation.md).
   - USB-C headphones, USB host mode and DisplayPort Alt Mode.
 - **Sensors and media:**
-  - Cameras and the fingerprint reader.
+  - The rear camera and the fingerprint reader.
   - Auto-rotation and the ambient light sensor, which sit behind the SCP sensor hub.
+- **Face unlock:**
+  - Telling a real face from a photo or a screen. Face unlock has not been tested against them yet, so treat it as a convenience, not as protection.
+  - Face unlock for administrator prompts and `sudo`. They still ask for the password.
 - **Power:**
   - Turning the display off when idle.
   - Deeper sleep. Suspend-to-idle uses about 1.2 % of the battery per hour.
-  - Waking from the RTC.
 - **Distribution:** an installer and recovery tooling.
 
 ## Hardware
@@ -98,6 +101,7 @@ These were tested on the device.
 | Display | Novatek NT36532 panel, 2944×1840, dual-DSI with DSC, 144/120/60/30 Hz |
 | Power | MT6363, MT6368, MT6319 and MT6685 PMICs. The MT6375 is the charger and USB-C port controller. UPM6720 or NU2115 charge pumps and an MM8013 gauge complete it. |
 | Wireless | connsys soc7_0 (MT7921 family) with MT6637 RF |
+| Front camera | SmartSens SC820CS |
 | Other | Four speaker amplifiers, two hall sensors and a UART pogo-pin keyboard |
 
 The global model, the Lenovo Idea Tab Pro (TB373FU), uses the same hardware. Its device tree is here, but it has not been tested on that model.
@@ -106,10 +110,10 @@ The global model, the Lenovo Idea Tab Pro (TB373FU), uses the same hardware. Its
 
 | Path | Contents |
 |---|---|
-| `kernel/tb375fc/` | The kernel on Linux 7.2.12: a queue of 182 patches, device trees, a config fragment and the build script |
-| `bsp/lenovo-tb375fc/` | Boot images (boot, vendor_boot, init_boot, dtbo), the initramfs, the mkosi board profile, Mesa and UPower packages, and firmware extraction |
-| `docs/tb375fc/` | Design, bring-up checklist and Wi-Fi notes (in Korean) |
-| `comp/`, `shell/`, `settings/`, … | The buntOS desktop. It is shared with the desktop line and merged into this repository. |
+| `kernel/tb375fc/` | The kernel on Linux 7.2.12: a queue of 215 patches, device trees, a config fragment and the build script |
+| `bsp/lenovo-tb375fc/` | Boot images (boot, vendor_boot, init_boot, dtbo), the initramfs, the mkosi board profile, the Mesa, UPower, VA-API driver and libcamera packages, and firmware extraction |
+| `docs/tb375fc/` | Design, bring-up checklist and notes on Wi-Fi, video decoding and the camera (in Korean), plus an outside contributor's pen findings (in English) |
+| `comp/`, `shell/`, `settings/`, `face/`, … | The buntOS desktop. It is shared with the desktop line and merged into this repository. |
 
 ## Building
 
@@ -118,8 +122,10 @@ Builds run on Debian 13 arm64. The project uses a Lima VM on a Mac; see [docs/de
 1. Kernel package: `kernel/tb375fc/build.sh image`
 2. Mesa 26.3 package: `bsp/lenovo-tb375fc/mesa/build.sh`
 3. UPower package: `bsp/lenovo-tb375fc/upower/build.sh`
-4. Root file system: `tools/image/build.sh lenovo-tb375fc`. This needs about 30 GB of free disk on the host and produces `buntos.root-arm64.raw`.
-5. Boot images and initramfs: `bsp/lenovo-tb375fc/initramfs/mkinitramfs.sh` and `bsp/lenovo-tb375fc/boot/mkimages.sh`
+4. VA-API driver package: `bsp/lenovo-tb375fc/vaapi/build.sh`
+5. libcamera package: `bsp/lenovo-tb375fc/libcamera/build.sh`
+6. Root file system: `tools/image/build.sh lenovo-tb375fc`. This needs about 30 GB of free disk on the host and produces `buntos.root-arm64.raw`. It also builds the face unlock engine and fetches its two models from OpenCV Zoo, checking their SHA-256.
+7. Boot images and initramfs: `bsp/lenovo-tb375fc/initramfs/mkinitramfs.sh` and `bsp/lenovo-tb375fc/boot/mkimages.sh`
 
 Details are in [kernel/tb375fc/README.md](kernel/tb375fc/README.md) and [bsp/lenovo-tb375fc/README.md](bsp/lenovo-tb375fc/README.md), in Korean.
 
@@ -169,6 +175,7 @@ This work builds on others:
 - the Linux kernel and MediaTek upstream developers
 - Mesa (Panfrost) and panthor
 - Smithay, Debian and mt76
+- libcamera, and OpenCV with the YuNet and SFace models from OpenCV Zoo
 - OnePlus, OPPO and Motorola, who published their MT6897 kernel sources under the GPL
 - the XDA community for its unlock reports
 - [u0n0u/tb375fc-linux](https://github.com/u0n0u/tb375fc-linux), another mainline port of this tablet

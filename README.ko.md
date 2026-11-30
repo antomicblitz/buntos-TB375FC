@@ -72,21 +72,24 @@ bunt agent를 써서 계산기로 6 × 7을 계산해 줘.
 | 무선 | MT6897 연결 서브시스템용으로 새로 만든 mt76 변형으로 Wi-Fi가 2.4·5 GHz에서 됩니다(스테이션, WPA2). Bluetooth는 AirPods, BLE 키보드와 됩니다. |
 | 소리 | 스피커 넷과 내장 마이크가 PipeWire로 됩니다. |
 | 영상 | 순정 비디오 펌웨어로 하드웨어 영상 디코딩이 됩니다. H.264, HEVC, VP9, AV1을 4K까지 푸는 stateful V4L2 디코더가 있고, VA-API 드라이버로 Firefox가 VP9을 하드웨어로 재생합니다. 1440p60은 끝까지 재생되고, 4K60은 프레임이 조금 빠집니다. |
-| 전원 | USB-C 충전이 되고, PPS 직충전은 약 40 W입니다. 배터리 게이지가 되고, 잠든 동안에도 충전이 이어집니다. 그 밖에 전원 키로 깨우는 s2idle 잠자기, 10초 강제 종료, CPU 유휴 상태, 온도에 따른 클럭 제한이 됩니다. |
+| 카메라 | 앞 카메라(SmartSens SC820CS)가 새로 만든 센서·seninf·camsv 드라이버와 libcamera의 소프트웨어 ISP로 1632×1224, 30 fps 영상을 냅니다. 잠금 화면의 얼굴 인식이 이 카메라를 씁니다. 얼굴은 시스템 설정 › 사용자 및 그룹에서 등록하고, 켠 뒤 처음 풀 때는 여전히 암호가 필요합니다. |
+| 전원 | USB-C 충전이 되고, PPS 직충전은 약 40 W입니다. 배터리 게이지가 되고, 잠든 동안에도 충전이 이어집니다. 그 밖에 전원 키나 RTC로 깨우는 s2idle 잠자기, 10초 강제 종료, CPU 유휴 상태, 온도에 따른 클럭 제한이 됩니다. |
 | 데스크톱 | buntOS 컴포지터, 셸, 시스템 설정, 화면 키보드와 한글 입력이 됩니다. 흔히 쓰는 앱(Firefox, 파일, 터미널 등)도 돕니다. |
 
 ## 아직 안 되는 것
 
 - **입력과 포트:**
-  - 데스크톱의 펜 입력: 컴포지터가 아직 펜 이벤트를 쓰지 않고, 144 Hz에서는 펜이 아무것도 보내지 않습니다.
+  - 데스크톱의 펜 입력: 컴포지터가 아직 펜 이벤트를 쓰지 않고, 144 Hz에서는 펜이 아무것도 보내지 않습니다. 외부 기여자의 펜 조사 결과는 [docs/tb375fc/pen-investigation.md](docs/tb375fc/pen-investigation.md)(영어)에 있습니다.
   - USB-C 이어폰, USB 호스트, DisplayPort Alt Mode가 아직 안 됩니다.
 - **센서와 미디어:**
-  - 카메라와 지문 센서가 안 됩니다.
+  - 뒤 카메라와 지문 센서가 안 됩니다.
   - 자동 회전과 조도 센서가 안 됩니다. 둘 다 SCP 센서 허브 뒤에 있습니다.
+- **얼굴 인식:**
+  - 실제 얼굴과 사진이나 화면 속 얼굴을 가려내는 기능이 없습니다. 사진이나 화면으로 속여 보는 시험도 아직 하지 않았으니, 보안 장치가 아니라 편의 기능으로 쓰십시오.
+  - 관리자 인증과 `sudo`에는 얼굴을 쓰지 못하고 암호를 받습니다.
 - **전원:**
   - 쓰지 않을 때 화면을 끄지 못합니다.
   - 더 깊은 잠자기가 없습니다. s2idle은 시간당 배터리를 약 1.2 % 씁니다.
-  - RTC로 깨어나지 못합니다.
 - **배포:** 설치기와 복구 도구가 없습니다.
 
 ## 하드웨어
@@ -98,6 +101,7 @@ bunt agent를 써서 계산기로 6 × 7을 계산해 줘.
 | 화면 | Novatek NT36532 패널, 2944×1840, dual-DSI + DSC, 144/120/60/30 Hz |
 | 전원 | PMIC는 MT6363, MT6368, MT6319, MT6685입니다. 충전과 USB-C 포트 컨트롤러는 MT6375가 맡습니다. 차지 펌프는 UPM6720 또는 NU2115이고, 게이지는 MM8013입니다. |
 | 무선 | connsys soc7_0(MT7921 계열)과 MT6637 RF |
+| 앞 카메라 | SmartSens SC820CS |
 | 그 밖 | 스피커 앰프 넷, 홀 센서 둘, UART 포고 핀 키보드 |
 
 글로벌판 Lenovo Idea Tab Pro(TB373FU)도 하드웨어가 같습니다. 장치 트리는 있지만 그 기기에서는 시험하지 않았습니다.
@@ -106,10 +110,10 @@ bunt agent를 써서 계산기로 6 × 7을 계산해 줘.
 
 | 곳 | 내용 |
 |---|---|
-| `kernel/tb375fc/` | 리눅스 7.2.12 위의 커널: 패치 182개의 대기열, 장치 트리, 설정 조각, 빌드 스크립트 |
-| `bsp/lenovo-tb375fc/` | 부트 이미지(boot, vendor_boot, init_boot, dtbo), initramfs, mkosi 보드 프로필, Mesa와 UPower 꾸러미, 펌웨어 추출 |
-| `docs/tb375fc/` | 설계안, bring-up 체크리스트, Wi-Fi 문서 |
-| `comp/`, `shell/`, `settings/` 등 | buntOS 데스크톱. 데스크톱 라인과 함께 쓰며 이 저장소로 받아 합칩니다. |
+| `kernel/tb375fc/` | 리눅스 7.2.12 위의 커널: 패치 215개의 대기열, 장치 트리, 설정 조각, 빌드 스크립트 |
+| `bsp/lenovo-tb375fc/` | 부트 이미지(boot, vendor_boot, init_boot, dtbo), initramfs, mkosi 보드 프로필, Mesa·UPower·VA-API 드라이버·libcamera 꾸러미, 펌웨어 추출 |
+| `docs/tb375fc/` | 설계안, bring-up 체크리스트, Wi-Fi·영상 디코딩·카메라 문서, 외부 기여자의 펜 조사(영어) |
+| `comp/`, `shell/`, `settings/`, `face/` 등 | buntOS 데스크톱. 데스크톱 라인과 함께 쓰며 이 저장소로 받아 합칩니다. |
 
 ## 빌드
 
@@ -118,8 +122,10 @@ Debian 13 arm64에서 빌드합니다. 이 프로젝트는 맥에서 Lima VM을 
 1. 커널 꾸러미: `kernel/tb375fc/build.sh image`
 2. Mesa 26.3 꾸러미: `bsp/lenovo-tb375fc/mesa/build.sh`
 3. UPower 꾸러미: `bsp/lenovo-tb375fc/upower/build.sh`
-4. 루트 파일 시스템: `tools/image/build.sh lenovo-tb375fc`. 호스트에 빈 공간이 약 30GB 필요하고, 결과물은 `buntos.root-arm64.raw`입니다.
-5. 부트 이미지와 initramfs: `bsp/lenovo-tb375fc/initramfs/mkinitramfs.sh`, `bsp/lenovo-tb375fc/boot/mkimages.sh`
+4. VA-API 드라이버 꾸러미: `bsp/lenovo-tb375fc/vaapi/build.sh`
+5. libcamera 꾸러미: `bsp/lenovo-tb375fc/libcamera/build.sh`
+6. 루트 파일 시스템: `tools/image/build.sh lenovo-tb375fc`. 호스트에 빈 공간이 약 30GB 필요하고, 결과물은 `buntos.root-arm64.raw`입니다. 이때 얼굴 인식 엔진도 빌드하고, 모델 두 개를 OpenCV Zoo에서 받아 SHA-256을 맞춥니다.
+7. 부트 이미지와 initramfs: `bsp/lenovo-tb375fc/initramfs/mkinitramfs.sh`, `bsp/lenovo-tb375fc/boot/mkimages.sh`
 
 자세한 것은 [kernel/tb375fc/README.md](kernel/tb375fc/README.md)와 [bsp/lenovo-tb375fc/README.md](bsp/lenovo-tb375fc/README.md)에 있습니다.
 
@@ -169,6 +175,7 @@ buntOS에서 쓸 앱을 만들거나 꾸러미로 낸다면 [docs/dev/app-develo
 - 리눅스 커널과 MediaTek 업스트림 개발자들
 - Mesa(Panfrost)와 panthor
 - Smithay, Debian, mt76
+- libcamera, 그리고 OpenCV와 OpenCV Zoo의 YuNet·SFace 모델
 - MT6897 커널 소스를 GPL로 공개한 OnePlus, OPPO, Motorola
 - 언락 보고를 남긴 XDA 커뮤니티
 - 이 태블릿의 또 다른 mainline 포트인 [u0n0u/tb375fc-linux](https://github.com/u0n0u/tb375fc-linux)
