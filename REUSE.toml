@@ -159,6 +159,13 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 buntOS contributors"
 SPDX-License-Identifier = "GPL-2.0-or-later"
 
+# libcamera에 얹는 패치는 libcamera 라이브러리와 같은 LGPL-2.1-or-later다. 업스트림에 그대로 낼 수 있게 한다
+[[annotations]]
+path = ["bsp/lenovo-tb375fc/libcamera/*.patch"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 buntOS contributors"
+SPDX-License-Identifier = "LGPL-2.1-or-later"
+
 # foot에 붙이는 패치는 foot의 라이선스(MIT)를 따른다. 업스트림에 그대로 낼 수 있게 한다
 [[annotations]]
 path = ["image/foot/*.patch"]

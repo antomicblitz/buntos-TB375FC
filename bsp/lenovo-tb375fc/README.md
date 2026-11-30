@@ -15,6 +15,7 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `mesa/build.sh` | Mesa 26.3을 이미지와 같은 Debian 스냅숏의 컨테이너에서 빌드해 꾸러미로 만든다 |
 | `upower/` | 직충전 중에도 남은 시간이 나오도록 고친 UPower 데몬을 같은 방식으로 꾸러미로 만든다(패치와 `build.sh`) |
 | `vaapi/` | 비디오 디코더(`mt6897-vdec`)를 VA-API로 내는 libva 드라이버(`mt6897_va.c`, VP9 Profile 0)와 시험 프로그램(`va-vp9-test.c`). `build.sh`가 꾸러미 `buntos-tb375fc-vaapi`로 만든다 |
+| `libcamera/` | 앞 카메라를 아는 libcamera를 꾸러미 `buntos-libcamera`로 만든다(패치 둘과 `build.sh`). Debian의 libcamera 소스에 simple 파이프라인 항목(`mt6897-camsv`, 소프트 ISP)과 SC820CS 센서 도우미를 얹어 `/opt/libcamera`에 넣고, ld.so.conf로 Debian의 것보다 먼저 찾게 한다. 소프트 ISP의 출력 버퍼는 `modules-load.d`가 부팅 때 올리는 `system_heap`에서 받고, udev 규칙이 그 heap을 video 그룹에 연다 |
 | `mkosi.conf` | mkosi 보드 프로필(`tools/image/build.sh lenovo-tb375fc`). Debian 커널 대신 `kernel/tb375fc/build.sh image`가 만든 커널 .deb를 넣고, 루트 파티션 파일과 UKI에서 꺼낸 커널·initrd를 따로 낸다 |
 
 

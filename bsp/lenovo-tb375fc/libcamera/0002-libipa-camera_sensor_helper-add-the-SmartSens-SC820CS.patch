@@ -1,0 +1,29 @@
+From: buntOS contributors
+Subject: [PATCH] libipa: camera_sensor_helper: Add the SmartSens SC820CS
+
+The driver takes the analogue gain as the gain times 1024, from 1x to 16x,
+and sets the coarse and fine gain registers from it. The black level target
+in the register list of the modes is 0x41 at 10 bits; frames taken with the
+lens covered read 66 on average.
+---
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -827,6 +827,18 @@
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ov13858", CameraSensorHelperOv13858)
+ 
++class CameraSensorHelperSc820cs : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperSc820cs()
++	{
++		/* The black level target in the mode registers: 0x41 at 10 bits. */
++		blackLevel_ = 4160;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("sc820cs", CameraSensorHelperSc820cs)
++
+ class CameraSensorHelperVd55g1 : public CameraSensorHelper
+ {
+ public:
