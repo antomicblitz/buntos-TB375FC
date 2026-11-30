@@ -8,6 +8,8 @@
 //! - 잠근 직후에는 시작하지 않는다(잠근 사람이 아직 화면 앞에 있다). 잠그고 2초가 지난 뒤 사람이 화면을 깨우거나
 //!   움직이면(키, 포인터, 손가락) 한 번 시작한다. 그 뒤로는 30초 동안 입력이 없다가 다시 오면 또 한 번 시작한다.
 //!   암호 칸 아래의 얼굴 기호를 누르면 언제든 다시 한다.
+//! - 잠자기에서 깨면(logind의 PrepareForSleep(false)) 입력을 기다리지 않고 곧바로 시작한다. 전원 키로 깨우면 그 누름은
+//!   커널이 삼켜 이 화면에 입력이 오지 않고, 깨운 사람은 이미 화면 앞에 있다(iPhone처럼).
 //! - 확인하는 동안 오른쪽 위에 초록 카메라 표시가 보인다. 잠긴 동안에는 메뉴 막대가 그려지지 않아 그 표시를 이 화면이
 //!   대신 보인다.
 //! - 암호를 치기 시작하면 얼굴 확인을 그만둔다.
@@ -27,6 +29,9 @@ use bunt_i18n::Translations;
 use gtk4::{self as gtk, gio, glib, prelude::*};
 
 const NAME: &str = "org.buntos.Face1";
+const LOGIN1: &str = "org.freedesktop.login1";
+const LOGIN1_PATH: &str = "/org/freedesktop/login1";
+const LOGIN1_MANAGER: &str = "org.freedesktop.login1.Manager";
 const PATH: &str = "/org/buntos/Face1";
 const INTERFACE: &str = "org.buntos.Face1";
 const ERROR_PREFIX: &str = "org.buntos.Face1.Error.";
@@ -72,6 +77,8 @@ struct Widgets {
 pub struct Face {
     tr: Rc<Translations>,
     proxy: RefCell<Option<gio::DBusProxy>>,
+    /// logind (잠자기에서 깨는 것을 안다)
+    login1: RefCell<Option<gio::DBusProxy>>,
     state: Cell<State>,
     /// 얼굴을 등록했다. 암호로 풀었을 때 서비스에 알린다
     enrolled: Cell<bool>,
@@ -93,6 +100,7 @@ impl Face {
         let face = Rc::new(Self {
             tr,
             proxy: RefCell::default(),
+            login1: RefCell::default(),
             state: Cell::new(State::Off),
             enrolled: Cell::new(false),
             session: RefCell::default(),
@@ -105,6 +113,7 @@ impl Face {
             on_match: RefCell::default(),
         });
         face.connect();
+        face.watch_sleep();
         face
     }
 
@@ -249,6 +258,57 @@ impl Face {
                 }
             },
         );
+    }
+
+    /// logind의 잠자기 신호를 듣는다. 깬 뒤(PrepareForSleep(false)) 곧바로 얼굴을 확인한다
+    fn watch_sleep(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        gio::DBusProxy::for_bus(
+            gio::BusType::System,
+            gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES | gio::DBusProxyFlags::DO_NOT_AUTO_START,
+            None,
+            LOGIN1,
+            LOGIN1_PATH,
+            LOGIN1_MANAGER,
+            gio::Cancellable::NONE,
+            move |result| {
+                let proxy = match result {
+                    Ok(proxy) => proxy,
+                    Err(err) => {
+                        eprintln!("bunt-lock: {LOGIN1}: {err}");
+                        return;
+                    }
+                };
+                let signal_weak = weak.clone();
+                proxy.connect_local("g-signal", false, move |values| {
+                    let name = values.get(2).and_then(|value| value.get::<String>().ok());
+                    let sleeping = values
+                        .get(3)
+                        .and_then(|value| value.get::<glib::Variant>().ok())
+                        .and_then(|parameters| parameters.get::<(bool,)>());
+                    if let (Some(face), Some("PrepareForSleep"), Some((false,))) =
+                        (signal_weak.upgrade(), name.as_deref(), sleeping)
+                    {
+                        face.woke();
+                    }
+                    None
+                });
+                // 신호를 받는 동안 프록시를 쥐고 있는다
+                if let Some(face) = weak.upgrade() {
+                    face.login1.replace(Some(proxy));
+                }
+            },
+        );
+    }
+
+    /// 잠자기에서 깼다: 깨운 사람이 화면 앞에 있으니 입력을 기다리지 않고 확인한다
+    fn woke(self: &Rc<Self>) {
+        self.last_activity.set(Some(Instant::now()));
+        self.armed.set(false);
+        if matches!(self.state.get(), State::Ready | State::Failed) {
+            eprintln!("bunt-lock: woke from sleep");
+            self.start();
+        }
     }
 
     fn attach(self: &Rc<Self>, proxy: gio::DBusProxy) {
