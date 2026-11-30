@@ -32,6 +32,10 @@
   왼쪽에서 시계 방향으로 끊기지 않고 채운 몫이다(설정의 등록 원이 그렇게 그린다). 30초가 지나면 반만 채워도 넘어간다.
   모든 특징은 정면의 특징과 같은 사람이어야 한다. 쉬는 동안 엔진은 프레임을 버린다(카메라는 켜 둔다).
 - 일마다 시스템 기록에 한 줄을 남긴다: 결과, 걸린 시간, 첫 프레임까지의 시간, 프레임 수, 가장 높은 유사도.
+- 잠자기: logind의 잠자기 지연 억제(Inhibit "sleep", delay)를 쥐고 있다가, 잠들기 직전(PrepareForSleep(true))에 카메라를
+  쓰는 일을 모두 그만두게 하고(확인은 `cancelled`) 카메라가 꺼진 뒤에(길어야 2초) 놓는다. 깰 때까지(false) 새 일은
+  `Busy`로 받지 않는다. 그동안 온 요청은 logind의 `PreparingForSleep`을 다시 보고 판단한다(깬 신호보다 요청이 먼저 닿을
+  수 있다). 카메라를 켜는 도중에 잠들면 엔진이 얼지 못해 잠들기가 실패했다(TB375FC, 2026-11-30).
 
 ### 설정 `/etc/buntos/face.toml`
 
@@ -55,7 +59,7 @@
 |---|---|
 | 셸(`shell/src/face.rs`) | 메뉴 막대의 카메라 표시(`CameraInUse`, `CameraPurpose`), 로그인마다 한 번 `NotePassword`(셸이 세션 안에서 다시 떠도 부르지 않는다. 2단계에서는 로그인의 PAM 모듈이 알린다), `WatchRequests`로 확인 판과 인증 창의 얼굴 표시 |
 | 시스템 설정(`settings/src/pages/face.rs`) | 사용자 및 그룹의 얼굴 인식 묶음: 등록, 추가 모습, 지우기, 쓰는 곳, 시험 |
-| 잠금 화면(`greeter/src/lock/face.rs`) | 화면을 깨우면 `StartVerify("unlock")`, 암호로 풀면 `NotePassword` |
+| 잠금 화면(`greeter/src/lock/face.rs`) | 화면을 깨우거나 잠자기에서 깨면 `StartVerify("unlock")`, 잠들려 하면 `CancelVerify`, 암호로 풀면 `NotePassword` |
 | PAM 모듈 | (2단계) sudo와 관리자 인증 |
 
 ## 인터페이스 `org.buntos.Face1` (`/org/buntos/Face1`)

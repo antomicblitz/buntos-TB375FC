@@ -97,6 +97,8 @@ struct State {
     /// 다른 프로그램의 확인을 받아 보는 셸 (WatchRequests)
     watchers: Vec<(OwnedUniqueName, u32)>,
     next: u64,
+    /// 시스템이 잠들려 한다 (logind의 PrepareForSleep). 깰 때까지 카메라를 켜지 않는다. None은 아직 모른다(막 떴다)
+    sleeping: Option<bool>,
 }
 
 struct Camera {
@@ -264,6 +266,40 @@ impl Inner {
         probe.at = Some(Instant::now());
     }
 
+    /// 잠들려 하는지 모르거나 잠들려 한다고 알고 있으면 logind에게 묻는다(PreparingForSleep). 이 서비스는 잠드는
+    /// 도중에도 뜰 수 있고(잠금 화면이 불러 깨운다), 깬 뒤 같은 신호(PrepareForSleep(false))를 받은 잠금 화면의 요청이
+    /// 이 서비스가 그 신호를 처리하기보다 먼저 닿을 수 있다. 묻는 동안 신호가 오면 신호를 따른다. 지금 잠들려 하는지
+    /// 돌려준다
+    async fn check_sleep(&self, connection: &Connection) -> bool {
+        let before = self.state.lock().unwrap().sleeping;
+        if before == Some(false) {
+            return false;
+        }
+        let reply = connection
+            .call_method(
+                Some(crate::LOGIN1),
+                crate::LOGIN1_PATH,
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(crate::LOGIN1_MANAGER, "PreparingForSleep"),
+            )
+            .await;
+        let preparing = reply.ok().and_then(|reply| {
+            let value = reply
+                .body()
+                .deserialize::<zbus::zvariant::OwnedValue>()
+                .ok()?;
+            bool::try_from(value).ok()
+        });
+        let mut state = self.state.lock().unwrap();
+        if let Some(preparing) = preparing
+            && state.sleeping == before
+        {
+            state.sleeping = Some(preparing);
+        }
+        state.sleeping == Some(true)
+    }
+
     /// 새 일을 만들고 카메라를 쥔다. 카메라를 다른 일이 쓰고 있으면 Busy
     fn begin(
         &self,
@@ -273,6 +309,9 @@ impl Inner {
         resume: Option<async_channel::Sender<()>>,
     ) -> Result<(String, Arc<AtomicBool>), Error> {
         let mut state = self.state.lock().unwrap();
+        if state.sleeping == Some(true) {
+            return Err(Error::Busy("the system is going to sleep".into()));
+        }
         if state.camera.is_some() {
             return Err(Error::Busy("the camera is in use".into()));
         }
@@ -354,6 +393,29 @@ impl Face {
         if let Some(found) = state.sessions.get(session) {
             found.cancel();
         }
+    }
+
+    /// 잠들기 직전(참)과 깬 뒤(거짓). 잠들기 직전에는 카메라를 쓰는 모든 일을 그만둔다: 카메라가 켜진 채면 카메라
+    /// 드라이버가 잠자기를 거절하고, 켜는 도중이면 엔진이 얼지 못해 잠들기가 실패한다(2026-11-30 TB375FC). 깰 때까지
+    /// 새 일을 받지 않는다
+    pub fn prepare_for_sleep(&self, sleeping: bool) {
+        let mut state = self.inner.state.lock().unwrap();
+        state.sleeping = Some(sleeping);
+        if sleeping {
+            for session in state.sessions.values() {
+                session.cancel();
+            }
+        }
+    }
+
+    /// 지금 잠들려 하는지 (logind에게 묻는다. Inner::check_sleep)
+    pub async fn check_sleep(&self, connection: &Connection) -> bool {
+        self.inner.check_sleep(connection).await
+    }
+
+    /// 카메라를 쥔 일이 없다
+    pub fn camera_free(&self) -> bool {
+        self.inner.state.lock().unwrap().camera.is_none()
     }
 
     /// 프로세스가 버스를 떠났다: 그 프로세스가 시작한 일을 그만두고(카메라를 끈다) 받아 보기를 지운다.
@@ -484,6 +546,7 @@ impl Face {
             });
         };
         self.inner.check_password(uid, &password).await?;
+        self.inner.check_sleep(connection).await;
         let (sender, receiver) = async_channel::bounded(1);
         let (session, cancel) = self.inner.begin("enroll", "enroll", &owner, Some(sender))?;
         let reporter = Reporter {
@@ -652,6 +715,7 @@ impl Face {
                 .detach();
             return Ok(session);
         }
+        self.inner.check_sleep(connection).await;
         let (session, cancel) = self.inner.begin("verify", &purpose, &owner, None)?;
         let reporter = Reporter {
             connection: connection.clone(),
@@ -744,6 +808,7 @@ impl Face {
             return Err(Error::InvalidArgs(format!("unknown purpose {purpose:?}")));
         }
         let (uid, owner) = caller(&header, connection).await?;
+        self.inner.check_sleep(connection).await;
         let (session, cancel) = self.inner.begin("request", &purpose, &owner, None)?;
         if let Some(found) = self.inner.state.lock().unwrap().sessions.get_mut(&session) {
             found.detached = true;
@@ -964,6 +1029,30 @@ mod tests {
         assert!(cancel.load(Ordering::SeqCst));
         let state = face.inner.state.lock().unwrap();
         assert_eq!(state.watchers.len(), 0);
+    }
+
+    #[test]
+    fn going_to_sleep_stops_the_camera_work_and_refuses_new_work() {
+        let dir = std::env::temp_dir().join(format!("buntos-faced-test-s-{}", std::process::id()));
+        let face = Face::new(Backend::Fake, Store::new(dir.to_str().unwrap()));
+        let owner = OwnedUniqueName::try_from(":1.60").unwrap();
+        let (session, cancel) = face.inner.begin("verify", "unlock", &owner, None).unwrap();
+        assert!(!face.camera_free());
+
+        face.prepare_for_sleep(true);
+        assert!(
+            cancel.load(Ordering::SeqCst),
+            "the running check is told to stop"
+        );
+        face.inner.finish(&session);
+        assert!(face.camera_free());
+        assert!(matches!(
+            face.inner.begin("verify", "unlock", &owner, None),
+            Err(Error::Busy(_))
+        ));
+
+        face.prepare_for_sleep(false);
+        assert!(face.inner.begin("verify", "unlock", &owner, None).is_ok());
     }
 
     #[test]
