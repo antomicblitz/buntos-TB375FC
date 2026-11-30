@@ -370,6 +370,7 @@ dependencies = [
  "futures-lite",
  "libc",
  "serde",
+ "serde_json",
  "toml",
  "zbus",
 ]

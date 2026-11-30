@@ -34,6 +34,7 @@ face-unavailable-title = 얼굴 인식을 쓸 수 없습니다
 face-unavailable-service = 얼굴 확인 서비스에 연결하지 못했습니다.
 face-unavailable-camera = 이 기기에서 얼굴 인식에 쓸 카메라를 찾지 못했습니다.
 face-unavailable-engine = 얼굴 인식 엔진이 설치되어 있지 않습니다.
+face-unavailable-engine-error = 얼굴 인식 엔진이 카메라를 확인하지 못했습니다. 잠시 뒤 다시 열어 보세요.
 face-unavailable-other = 얼굴 확인 서비스가 지금은 쓸 수 없다고 알렸습니다.
 face-fake-title = 시험용 얼굴 인식
 face-fake-description = 가상 머신의 시험용 백엔드입니다. 카메라를 켜지 않고 정해 둔 결과를 돌려줍니다.
