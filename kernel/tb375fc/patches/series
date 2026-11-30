@@ -106,6 +106,8 @@
 0069-wifi-mt76-mt7921-restart-the-SoC-firmware-when-no-frames-come-back.patch
 # 0254: 펌웨어가 수신만 멈춰도 같다(2026-11-28). AP가 ACK한 프레임 뒤로 데이터 링에 아무것도 오지 않으면 칩을 다시 시작한다
 0254-wifi-mt76-mt7921-restart-the-SoC-firmware-when-nothing-is-received.patch
+# 0255: 연결이 끊긴 채 시작한 수신 멈춤(2026-11-30). 스캔하는 동안 프레임이 하나도 오지 않은 시간이 15초면 칩을 다시 시작한다
+0255-wifi-mt76-mt7921-restart-the-SoC-firmware-when-scans-hear-nothing.patch
 # 0070~0079: 2e GPU 전원·열·게이지. 모두 꺼 둔 노드이고 기기에서 확인한 뒤 낸다. 0070·0071 GPUEB 메일박스 MT6897(채널 11개, 받는 쪽이 0xd8부터, 클럭 없음).
 # 0072·0073 mtk-mfg MT6897: GPUEB는 LK가 띄우고 멈추지 않는다(GHPM·클럭·레귤레이터 없음), 공유 메모리는 LK가 /soc/gpueb 노드에 적어 준 것, 오프셋이 다르고,
 # OPP는 CMD_COMMIT이다. 무엇을 보내기 전에 읽기만으로 MFG0·GPR을 확인한다. 0074 panthor 바인딩(드라이버는 그대로, ASN hash 없음). 0075·0076 devinfo NVMEM(LK가

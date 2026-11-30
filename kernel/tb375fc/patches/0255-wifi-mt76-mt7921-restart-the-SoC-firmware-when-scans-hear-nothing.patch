@@ -1,0 +1,161 @@
+From: buntOS contributors
+Subject: [PATCH] wifi: mt76: mt7921: restart the SoC firmware when scans hear nothing
+
+The firmware on the MT6897 can also stop handing over what it receives
+while there is no link, and then nothing is acknowledged for the previous
+patch to go by. Seen once, after the power key put the tablet to sleep
+and woke it four times in 13 seconds, one of them a real suspend: a beacon
+came in after the first wake, the frames of an authentication 18 seconds
+later went out on both bands and got nothing back, and the scans after
+that found nothing until a chip reset through debugfs three minutes later.
+Nothing is logged. Eight rounds of the same 23 minutes before were fine,
+why is not known.
+
+The frames of a scan come with the events and not on the data ring: with
+the data ring held still, scans go on finding networks. So count the
+802.11 frames on whichever ring, and on every round of the MAC work add
+up the time spent scanning since the last one. After 15 seconds of it,
+restart. A full scan takes six seconds here and hears some beacon almost
+anywhere, and a scan that never ends counts the same. Where there is
+little or nothing to hear, a restart doesn't change that, so the next one
+for this waits until a frame has come and ten minutes have passed. With
+the other two watches, one restart a minute at most. The warning gives
+what the MAC counted meanwhile and where the data and event rings stand.
+
+Seen on the device with NetworkManager letting go of the interface and
+scans of only the 23 channels at 5 GHz that no access point around uses,
+which is what a place with nothing to hear looks like: restarted after
+15.1 seconds of scanning. A full scan that heard something, then 90
+seconds of the empty channels: no restart, where the same test without
+the ten minutes had restarted again after 76 seconds. Ten and a half
+minutes after the first restart, empty channels again: restarted after
+15.1 seconds, and not again in 60 seconds of them after that. The
+firmware runs again 2.4 seconds after the warning, and NetworkManager
+connected within 5 seconds of taking the interface back. No false
+restart in six rounds of NetworkManager sleep and wake, 30 seconds of
+rfkill, a disconnection, scans while connected and a 10 MB download. A
+stall of the real kind has not been tried with this.
+---
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.c
+@@ -150,6 +150,12 @@
+ #define MT_SOC_RX_STALL_ACKED		16
+ #define MT_SOC_RX_STALL_WINDOW		(30 * HZ)
+ #define MT_SOC_RX_STALL_TIME		(10 * HZ)
++/*
++ * Scanning with no frame received for this long, and how far apart to restart
++ * for that
++ */
++#define MT_SOC_SCAN_DEAF_TIME		(15 * HZ)
++#define MT_SOC_SCAN_DEAF_GAP		(10 * 60 * HZ)
+ 
+ static const struct mt76_connac_reg_map mt7921_soc_map[] = {
+ 	{ 0x830c0000, 0x400000, 0x1000 },	/* WF_MCU_BUS_CR_REMAP */
+@@ -1226,6 +1232,9 @@
+ 			return;
+ 	} else if (le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE) == PKT_TYPE_NORMAL ||
+ 		   le32_get_bits(rxd[0], MT_RXD0_PKT_TYPE) == PKT_TYPE_RX_EVENT) {
++		/* A frame from the air, on whichever ring. See the scan watch */
++		atomic_inc(&mt7921_soc_of(dev)->rx_frames);
++
+ 		/*
+ 		 * Of the frames of a scan, those on the 5 GHz channels have 1
+ 		 * here, with one band or two. There is one phy here, and the
+@@ -1374,11 +1383,72 @@
+ 	mt792x_reset(&dev->mt76);
+ }
+ 
+-/* Both directions, one restart a minute at most between them */
++/*
++ * A stall of that kind can also start with no link, and then nothing is
++ * acknowledged to go by. Seen once after quick rounds of suspend and resume,
++ * cause unknown: the frames of an authentication went out on both bands and
++ * nothing came back, and every scan after that found nothing until a restart.
++ * A scan almost always hears some beacon, and the frames of a scan come with
++ * the events, so 15 seconds of scanning with no frame on any ring restart the
++ * firmware, a scan that never ends included. Where there is little or nothing
++ * to hear, a restart doesn't change that, so the next one waits until a frame
++ * has come and ten minutes have passed.
++ */
++static void mt7921_soc_scan_watch(struct mt792x_dev *dev)
++{
++	struct mt76_queue *data = &dev->mt76.q_rx[MT_RXQ_MAIN];
++	struct mt76_queue *events = &dev->mt76.q_rx[MT_RXQ_MCU];
++	struct mt7921_soc *soc = mt7921_soc_of(dev);
++	struct mt76_mib_stats *mib = &dev->phy.mib;
++	u32 frames = atomic_read(&soc->rx_frames);
++	unsigned long now = jiffies;
++	unsigned long step = min(now - soc->scan_watch_round, (unsigned long)HZ);
++
++	soc->scan_watch_round = now;
++
++	if (frames != soc->scan_watch_frames) {
++		soc->scan_watch_frames = frames;
++		soc->scan_watch_mpdu = READ_ONCE(mib->rx_mpdu_cnt);
++		soc->scan_watch_deaf = 0;
++		soc->scan_watch_spent = false;
++		return;
++	}
++
++	if (soc->scan_watch_spent ||
++	    !test_bit(MT76_HW_SCANNING, &dev->mphy.state) ||
++	    test_bit(MT76_RESET, &dev->mphy.state))
++		return;
++
++	soc->scan_watch_deaf += step;
++	if (soc->scan_watch_deaf < MT_SOC_SCAN_DEAF_TIME)
++		return;
++
++	if (soc->scan_watch_restart &&
++	    time_before(now, soc->scan_watch_restart + MT_SOC_SCAN_DEAF_GAP))
++		return;
++	if (soc->tx_stall_restart &&
++	    time_before(now, soc->tx_stall_restart + MT_SOC_TX_STALL_GAP))
++		return;
++	soc->tx_stall_restart = now;
++	soc->scan_watch_restart = now;
++	soc->scan_watch_spent = true;
++
++	dev_warn(dev->mt76.dev,
++		 "RX stalled: none in %u ms of scanning, %u received by the MAC, data ring at %u (DMA %u, CPU %u), event ring at %u (DMA %u, CPU %u)\n",
++		 jiffies_to_msecs(soc->scan_watch_deaf),
++		 READ_ONCE(mib->rx_mpdu_cnt) - soc->scan_watch_mpdu,
++		 READ_ONCE(data->tail), readl(&data->regs->dma_idx),
++		 readl(&data->regs->cpu_idx), READ_ONCE(events->tail),
++		 readl(&events->regs->dma_idx), readl(&events->regs->cpu_idx));
++	mt792x_reset(&dev->mt76);
++}
++
++/* All three, one restart a minute at most between them */
+ static void mt7921_soc_watch(struct mt792x_dev *dev)
+ {
+ 	mt7921_soc_tx_watch(dev);
+ 	mt7921_soc_rx_watch(dev);
++	mt7921_soc_scan_watch(dev);
+ }
+ 
+ static const struct mt792x_hif_ops mt7921_soc_hif_ops = {
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc.h
+@@ -58,6 +58,19 @@
+ 	bool rx_watch_suspect;
+ 	unsigned long rx_watch_round;
+ 	unsigned long rx_watch_quiet;
++	/*
++	 * Frames received, and for the scan watch: how many it saw last round,
++	 * the MAC's count when that changed, when the last round was, the time
++	 * spent scanning since, and when it last restarted and whether nothing
++	 * has been received since
++	 */
++	atomic_t rx_frames;
++	u32 scan_watch_frames;
++	u32 scan_watch_mpdu;
++	unsigned long scan_watch_round;
++	unsigned long scan_watch_deaf;
++	unsigned long scan_watch_restart;
++	bool scan_watch_spent;
+ 	/* Restarts of the WF part in a row, and when the last one was */
+ 	unsigned long last_restart;
+ 	unsigned int restarts;
