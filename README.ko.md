@@ -110,7 +110,7 @@ bunt agent를 써서 계산기로 6 × 7을 계산해 줘.
 
 | 곳 | 내용 |
 |---|---|
-| `kernel/tb375fc/` | 리눅스 7.2.12 위의 커널: 패치 215개의 대기열, 장치 트리, 설정 조각, 빌드 스크립트 |
+| `kernel/tb375fc/` | 리눅스 7.2.12 위의 커널: 패치 216개의 대기열, 장치 트리, 설정 조각, 빌드 스크립트 |
 | `bsp/lenovo-tb375fc/` | 부트 이미지(boot, vendor_boot, init_boot, dtbo), initramfs, mkosi 보드 프로필, Mesa·UPower·VA-API 드라이버·libcamera 꾸러미, 펌웨어 추출 |
 | `docs/tb375fc/` | 설계안, bring-up 체크리스트, Wi-Fi·영상 디코딩·카메라 문서, 외부 기여자의 펜 조사(영어) |
 | `comp/`, `shell/`, `settings/`, `face/` 등 | buntOS 데스크톱. 데스크톱 라인과 함께 쓰며 이 저장소로 받아 합칩니다. |
