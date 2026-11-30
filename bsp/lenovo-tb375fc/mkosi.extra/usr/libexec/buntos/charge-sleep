@@ -14,14 +14,23 @@ the ExecStart of systemd-suspend.service:
   asleep.
 - While the charge pump runs it does not suspend: the pump wants attention every few
   seconds and a PPS source a new request every 10. The system stays up with the screen
-  off until the pump stops, a key or the lid, or the charger goes.
-- A key, the lid or anything else that woke the system before the alarm ends the job,
-  as a normal resume does. So does a failed suspend.
+  off until the pump stops, the power key, or the charger goes.
+- The power key ends the job whenever it goes down: before a suspend, while the system
+  goes to sleep, asleep, and in the short wakes of the alarm. Only the power key wakes
+  the tablet (the user's decision of 2026-11-19), so the lid does not end it. Anything
+  else that woke the system before the alarm ends it too, as a normal resume does.
+- A press while the system goes to sleep must stop the suspend, or the screen stays
+  off until the next alarm (10 seconds, seen on 2026-11-30) or, without a charger, the
+  next press. So each suspend is guarded with /sys/power/wakeup_count: the count is
+  written back just before it, and the kernel gives the suspend up when a wakeup event
+  (the press) comes after that. When another wakeup event stops it, it tries again a
+  few times and then suspends without the guard.
 - The temperature guard of buntos-charge.service looks every 30 seconds by a timer that
   does not count time asleep. While that service runs, every third check here has it
   look once.
 
-Without a charger, the RTC alarm or the driver parameter it is one plain systemd-sleep.
+Without a charger, the RTC alarm or the driver parameter it is one plain systemd-sleep,
+guarded the same way.
 
 /run/buntos/charge-sleep-test (JSON) is for unattended tests: "until" (epoch seconds)
 ends the job at that time, and "writes" ([{"cycle": n, "path": p, "value": v}]) writes
@@ -31,6 +40,7 @@ values to files at the given check.
 import json
 import os
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -58,9 +68,17 @@ GUARD = "/usr/libexec/buntos/charge-guard"
 GUARD_UNIT = "buntos-charge.service"
 GUARD_EVERY = 3
 GUARD_TIMEOUT_S = 20
+# The kernel's count of wakeup events. Writing it back arms the check that gives a
+# suspend up when an event comes later (Documentation/ABI/testing/sysfs-power)
+WAKEUP_COUNT = "/sys/power/wakeup_count"
+# Reading it waits while an event is in progress (a key held down)
+WAKEUP_COUNT_WAIT_S = 1.0
+# When another wakeup event stops a suspend, try again this often, then suspend unguarded
+BUSY_RETRIES = 5
+BUSY_WAIT_S = 0.2
 
-EV_KEY, EV_SW = 0x01, 0x05
-KEY_POWER, SW_LID = 116, 0x00
+EV_KEY = 0x01
+KEY_POWER = 116
 EVENT = struct.Struct("llHHi")
 
 
@@ -124,14 +142,58 @@ def can_watch():
 
 
 def key_count():
-    """Events of the wakeup sources of the power key and the lid"""
+    """Events of the wakeup source of the PMIC keys (the power key). It counts at the
+    press, also the press that woke the system, which reaches no input device"""
     total = 0
     base = "/sys/class/wakeup"
     for w in os.listdir(base) if os.path.isdir(base) else []:
         name = read(f"{base}/{w}/name")
-        if name.endswith(":keys") or name == "gpio-keys":
+        if name.endswith(":keys"):
             total += int(read(f"{base}/{w}/event_count", "0") or 0)
     return total
+
+
+class WakeupCountTimeout(Exception):
+    pass
+
+
+def wakeup_count():
+    """The kernel's count of wakeup events, or None when it cannot be read in time"""
+
+    def expired(signum, frame):
+        raise WakeupCountTimeout()
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, WAKEUP_COUNT_WAIT_S)
+    try:
+        with open(WAKEUP_COUNT) as f:
+            return f.read().strip()
+    except (OSError, WakeupCountTimeout):
+        return None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def guard_wakeups(count):
+    """Arms the kernel's check: a wakeup event after `count` gives the next suspend up.
+    False when an event already came since the count was read"""
+    try:
+        with open(WAKEUP_COUNT, "w") as f:
+            f.write(count)
+        return True
+    except OSError:
+        return False
+
+
+def release_wakeups():
+    """Disarms the check, so a later suspend outside this job is not given up for an old
+    event. A count that does not match turns it off (and the write fails, as expected)"""
+    try:
+        with open(WAKEUP_COUNT, "w") as f:
+            f.write("0")
+    except OSError:
+        pass
 
 
 def load_test():
@@ -171,6 +233,36 @@ def suspend_once():
     return subprocess.run(["/usr/lib/systemd/systemd-sleep", "suspend"]).returncode
 
 
+def suspend_guarded(keys):
+    """One suspend that a press of the power key while going to sleep gives up.
+
+    Returns "slept" after a resume, "key" when the power key went down, "busy" when
+    another wakeup event stopped the suspend, or "suspend failed"."""
+    count = wakeup_count()
+    if key_count() != keys:
+        return "key"
+    if count is not None and not guard_wakeups(count):
+        return "key" if key_count() != keys else "busy"
+    if suspend_once() == 0:
+        return "slept"
+    if key_count() != keys:
+        return "key"
+    return "busy" if count is not None else "suspend failed"
+
+
+def plain(keys):
+    """Suspend without the alarm (no charger, or no alarm): one resume ends it"""
+    for _ in range(BUSY_RETRIES):
+        slept = suspend_guarded(keys)
+        if slept != "busy":
+            return "plain" if slept == "slept" else slept
+        time.sleep(BUSY_WAIT_S)
+    release_wakeups()
+    if key_count() != keys:
+        return "key"
+    return "plain" if suspend_once() == 0 else "suspend failed"
+
+
 def arm(seconds):
     write(RTC + "/wakealarm", 0)
     return write(RTC + "/wakealarm", f"+{seconds}")
@@ -179,17 +271,18 @@ def arm(seconds):
 def disarm():
     write(RTC + "/wakealarm", 0)
     write(PARAMS + "/sleep_check_ms", 0)
+    release_wakeups()
 
 
 def input_devices():
-    """The power key and the lid, opened for reading"""
+    """The power key, opened for reading"""
     found = []
     base = "/sys/class/input"
     for e in sorted(os.listdir(base)):
         if not e.startswith("event"):
             continue
         name = read(f"{base}/{e}/device/name")
-        if name.endswith("keys") or name == "gpio-keys":
+        if name.endswith("keys") and name != "gpio-keys":
             try:
                 found.append(os.open(f"/dev/input/{e}", os.O_RDONLY | os.O_NONBLOCK))
             except OSError:
@@ -198,7 +291,7 @@ def input_devices():
 
 
 def user_input(fds, timeout):
-    """True when the power key went down or the lid opened within the timeout"""
+    """True when the power key went down within the timeout"""
     if not fds:
         time.sleep(timeout)
         return False
@@ -211,8 +304,6 @@ def user_input(fds, timeout):
         for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
             _, _, etype, code, value = EVENT.unpack_from(data, i)
             if etype == EV_KEY and code == KEY_POWER and value == 1:
-                return True
-            if etype == EV_SW and code == SW_LID and value == 0:
                 return True
     return False
 
@@ -246,18 +337,21 @@ def stay_up_while_pumping(test):
         inhibit.wait()
 
 
-def watch():
+def watch(keys):
+    """`keys`: the power key's count when the job began. Any press after it ends the job"""
     test = load_test()
     check = 0
+    busy = 0
     log("start: " + state())
     while True:
         if test_over(test):
             return "test"
+        if key_count() != keys:
+            return "key"
         if not charger_in():
             disarm()
             log("unplugged: plain suspend")
-            suspend_once()
-            return "plain"
+            return plain(keys)
         if pump_on():
             why = stay_up_while_pumping(test)
             log(f"pump: {why}, " + state())
@@ -265,24 +359,37 @@ def watch():
                 return why
             continue
 
-        keys = key_count()
         checks = int(read(PARAMS + "/sleep_checks", "0") or 0)
         write(PARAMS + "/sleep_check_ms", INTERVAL_S * 1000 + SLACK_MS)
         if not arm(INTERVAL_S):
             disarm()
-            suspend_once()
+            plain(keys)
             return "no alarm"
         due = time.time() + INTERVAL_S
-        if suspend_once() != 0:
-            return "suspend failed"
+        slept = suspend_guarded(keys) if busy < BUSY_RETRIES else None
+        if slept is None:
+            # Other wakeup events keep stopping the guarded suspend: as before the guard
+            release_wakeups()
+            slept = "slept" if suspend_once() == 0 else "suspend failed"
+        if slept == "busy":
+            busy += 1
+            log(f"a wakeup event stopped the suspend ({busy})")
+            time.sleep(BUSY_WAIT_S)
+            continue
+        if slept != "slept":
+            return slept
+        busy = 0
 
         early = time.time() < due - 1
         if early or key_count() != keys:
             return "woken early" if early else "key"
 
-        # The alarm alone woke it: let the driver look, then sleep again
+        # The alarm alone woke it: let the driver look, then sleep again. A press of the
+        # power key meanwhile ends the job
         end = time.monotonic() + CHECK_WAIT_S
         while int(read(PARAMS + "/sleep_checks", "0") or 0) == checks:
+            if key_count() != keys:
+                return "key"
             if time.monotonic() > end:
                 break
             time.sleep(0.05)
@@ -295,11 +402,15 @@ def watch():
 
 
 def main():
+    keys = key_count()
     if not can_watch():
-        return suspend_once()
+        try:
+            return 1 if plain(keys) == "suspend failed" else 0
+        finally:
+            release_wakeups()
     why = "error"
     try:
-        why = watch()
+        why = watch(keys)
     finally:
         disarm()
         log(f"end: {why}, " + state())
