@@ -47,6 +47,10 @@ const PITCH_RANGE: f64 = 15.0;
 /// 값으로 고개 각도를 어림한다(정확할 필요는 없다: 원의 칸을 고르고 그림을 움직이는 데만 쓴다)
 const NOSE_DEPTH_ACROSS: f64 = 0.45;
 const NOSE_DEPTH_DOWN: f64 = 0.41;
+/// 고개를 숙일 때의 값. 카메라가 화면 위에 있어 숙이면 얼굴이 카메라에서 멀어지고 코끝이 덜 움직인다(TB375FC에서
+/// 2026-11-30: 고개를 들면 s가 정면보다 0.13 줄었고, 숙이면 0.05 늘었다). 그래서 숙이는 쪽을 더 크게 본다. 이 값이
+/// 없을 때는 원의 아래쪽 칸이 거의 차지 않아 두 바퀴 모두 30초 뒤에야 넘어갔다
+const NOSE_DEPTH_LOOKING_DOWN: f64 = 0.18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -294,7 +298,12 @@ impl Enroll {
         let sign = if self.mirror { 1.0 } else { -1.0 };
         let yaw = sign * (across / NOSE_DEPTH_ACROSS).atan().to_degrees();
         // 고개를 들면 코끝이 눈 쪽으로 올라온다(s가 작아진다)
-        let pitch = (-down / NOSE_DEPTH_DOWN).atan().to_degrees();
+        let depth = if down > 0.0 {
+            NOSE_DEPTH_LOOKING_DOWN
+        } else {
+            NOSE_DEPTH_DOWN
+        };
+        let pitch = (-down / depth).atan().to_degrees();
         (yaw, pitch)
     }
 
@@ -420,7 +429,12 @@ mod tests {
     /// 사람의 고개 방향(도)에서 코끝의 자리로 (거울이 아닌 카메라, 정면 r 0, s 0.55)
     fn face_turned(yaw: f64, pitch: f64) -> FaceBox {
         let r = -(yaw.to_radians().tan()) * NOSE_DEPTH_ACROSS;
-        let s = 0.55 - pitch.to_radians().tan() * NOSE_DEPTH_DOWN;
+        let depth = if pitch < 0.0 {
+            NOSE_DEPTH_LOOKING_DOWN
+        } else {
+            NOSE_DEPTH_DOWN
+        };
+        let s = 0.55 - pitch.to_radians().tan() * depth;
         face(0.35, r, s)
     }
 
@@ -547,6 +561,20 @@ mod tests {
         }
         assert_eq!(enroll.step(), Step::Pause);
         assert_eq!(enroll.turn_samples(), 0);
+    }
+
+    #[test]
+    fn looking_down_a_little_reaches_the_bottom_of_the_circle() {
+        // TB375FC 2026-11-30: 정면 s 0.556, 고개를 숙였을 때 s 0.60 (0.05 늘었다)
+        let mut enroll = Enroll::new(THRESHOLD, false, Instant::now());
+        enroll.neutral = (0.0, 0.556);
+        let (yaw, pitch) = enroll.pose(&face(0.35, 0.0, 0.606));
+        assert!(yaw.abs() < 1.0 && pitch < -12.0, "{yaw} {pitch}");
+        let bottom = sector_of((yaw, pitch));
+        assert!((17..=19).contains(&bottom), "{bottom}");
+        // 들 때는 전처럼 본다 (s 0.42 → 위로 18도)
+        let (_, up) = enroll.pose(&face(0.35, 0.0, 0.42));
+        assert!((17.0..19.5).contains(&up), "{up}");
     }
 
     #[test]
