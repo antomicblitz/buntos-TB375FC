@@ -469,6 +469,7 @@ impl FaceSection {
             None => "face-unavailable-service",
             Some("no-camera") => "face-unavailable-camera",
             Some("no-engine") => "face-unavailable-engine",
+            Some("engine-error") => "face-unavailable-engine-error",
             Some(_) => "face-unavailable-other",
         };
         self.status_title

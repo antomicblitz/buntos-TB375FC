@@ -10,7 +10,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use async_io::Timer;
@@ -21,11 +21,16 @@ use zbus::{
 };
 
 use crate::{
-    Backend, INTERFACE, OBJECT_PATH, fake,
+    Backend, INTERFACE, OBJECT_PATH,
+    camera::{self, Probe},
+    fake, live,
     pam::{self, Outcome, Secret},
     rules::Rules,
     store::Store,
 };
+
+/// 카메라를 못 찾았을 때 다시 묻기까지 (부팅 중 카메라 드라이버가 늦게 오르거나, USB 카메라를 꽂았다)
+const PROBE_AGAIN: Duration = Duration::from_secs(10);
 
 #[derive(zbus::DBusError, Debug)]
 #[zbus(prefix = "org.buntos.Face1.Error")]
@@ -56,10 +61,31 @@ pub struct Face {
     inner: Arc<Inner>,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     backend: Backend,
-    store: Store,
+    /// 카메라 백엔드: 엔진에게 카메라 목록을 물은 결과
+    probe: Mutex<Probed>,
+    pub(crate) store: Store,
     state: Mutex<State>,
+}
+
+/// 카메라 목록을 물은 결과와 그때
+#[derive(Default)]
+struct Probed {
+    at: Option<Instant>,
+    result: Option<Probe>,
+}
+
+impl Probed {
+    /// 다시 물을 때가 아니다. 카메라를 찾았으면 계속 쓴다(일이 카메라를 찾지 못하면 그때 버린다). 못 찾았으면
+    /// PROBE_AGAIN 뒤에 다시 묻는다
+    fn fresh(&self) -> bool {
+        match (&self.result, self.at) {
+            (Some(Probe::Found(_)), _) => true,
+            (Some(_), Some(at)) => at.elapsed() < PROBE_AGAIN,
+            _ => false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -118,14 +144,20 @@ async fn notify_camera(connection: Connection) {
 }
 
 /// 한 일의 신호를 그 일을 부른 프로세스에 보낸다
-struct Reporter {
+pub(crate) struct Reporter {
     connection: Connection,
     owner: OwnedUniqueName,
     session: String,
 }
 
 impl Reporter {
-    async fn enroll(&self, step: &str, progress: f64, hint: &str, (yaw, pitch): (f64, f64)) {
+    pub(crate) async fn enroll(
+        &self,
+        step: &str,
+        progress: f64,
+        hint: &str,
+        (yaw, pitch): (f64, f64),
+    ) {
         let body = (self.session.as_str(), step, progress, hint, yaw, pitch);
         let _ = self
             .connection
@@ -139,7 +171,7 @@ impl Reporter {
             .await;
     }
 
-    async fn verify(&self, state: &str, detail: &str, seconds: f64) {
+    pub(crate) async fn verify(&self, state: &str, detail: &str, seconds: f64) {
         let body = (self.session.as_str(), state, detail, seconds);
         let _ = self
             .connection
@@ -156,10 +188,65 @@ impl Reporter {
 
 impl Inner {
     fn available(&self) -> Result<(), Error> {
-        match self.backend {
+        match &self.backend {
             Backend::Fake => Ok(()),
-            Backend::None(reason) => Err(Error::Unavailable(reason.into())),
+            Backend::None(reason) => Err(Error::Unavailable((*reason).into())),
+            Backend::Camera(_) => match &self.probe.lock().unwrap().result {
+                Some(Probe::Found(_)) => Ok(()),
+                Some(Probe::Failed(_)) => Err(Error::Unavailable("engine-error".into())),
+                _ => Err(Error::Unavailable("no-camera".into())),
+            },
         }
+    }
+
+    /// Backend 속성: 카메라 백엔드는 카메라를 찾았을 때만 camera다
+    fn backend_name(&self) -> &'static str {
+        match &self.backend {
+            Backend::Fake => "fake",
+            Backend::Camera(_) if self.available().is_ok() => "camera",
+            _ => "none",
+        }
+    }
+
+    /// Reason 속성: 쓸 수 없을 때의 까닭 (no-camera, no-engine, engine-error)
+    fn reason(&self) -> String {
+        match self.available() {
+            Err(Error::Unavailable(reason)) => reason,
+            _ => String::new(),
+        }
+    }
+
+    /// 카메라 백엔드면 카메라가 있는지 엔진에게 묻는다. 아는 답이 오래됐을 때만 묻는다(Probed::fresh)
+    async fn refresh(&self) {
+        let Backend::Camera(setup) = &self.backend else {
+            return;
+        };
+        if self.probe.lock().unwrap().fresh() {
+            return;
+        }
+        let setup = setup.clone();
+        let result = blocking::unblock(move || camera::probe(&setup)).await;
+        let mut probe = self.probe.lock().unwrap();
+        if probe.result.as_ref() != Some(&result) {
+            eprintln!("buntos-faced: {result}");
+        }
+        probe.result = Some(result);
+        probe.at = Some(Instant::now());
+    }
+
+    /// 카메라 백엔드가 쓸 카메라의 ID
+    fn camera_id(&self) -> Option<String> {
+        match &self.probe.lock().unwrap().result {
+            Some(Probe::Found(camera)) => Some(camera.id.clone()),
+            _ => None,
+        }
+    }
+
+    /// 엔진이 카메라를 찾지 못했다(뽑았다): 다음에 다시 묻는다
+    pub(crate) fn camera_lost(&self) {
+        let mut probe = self.probe.lock().unwrap();
+        probe.result = Some(Probe::NoCamera);
+        probe.at = Some(Instant::now());
     }
 
     /// 새 일을 만들고 카메라를 쥔다. 카메라를 다른 일이 쓰고 있으면 Busy
@@ -206,7 +293,7 @@ impl Inner {
         state.sessions.remove(session);
     }
 
-    fn rules<T>(&self, uid: u32, f: impl FnOnce(&mut Rules) -> T) -> T {
+    pub(crate) fn rules<T>(&self, uid: u32, f: impl FnOnce(&mut Rules) -> T) -> T {
         f(self.state.lock().unwrap().rules.entry(uid).or_default())
     }
 
@@ -231,6 +318,7 @@ impl Face {
         Self {
             inner: Arc::new(Inner {
                 backend,
+                probe: Mutex::default(),
                 store,
                 state: Mutex::default(),
             }),
@@ -280,21 +368,21 @@ impl Session {
 #[interface(name = "org.buntos.Face1")]
 impl Face {
     #[zbus(property)]
-    fn available(&self) -> bool {
+    async fn available(&self) -> bool {
+        self.inner.refresh().await;
         self.inner.available().is_ok()
     }
 
     #[zbus(property)]
-    fn backend(&self) -> String {
-        self.inner.backend.name().to_owned()
+    async fn backend(&self) -> String {
+        self.inner.refresh().await;
+        self.inner.backend_name().to_owned()
     }
 
     #[zbus(property)]
-    fn reason(&self) -> String {
-        match self.inner.backend {
-            Backend::None(reason) => reason.to_owned(),
-            Backend::Fake => String::new(),
-        }
+    async fn reason(&self) -> String {
+        self.inner.refresh().await;
+        self.inner.reason()
     }
 
     #[zbus(property)]
@@ -367,6 +455,7 @@ impl Face {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
     ) -> Result<String, Error> {
+        self.inner.refresh().await;
         self.inner.available()?;
         let (uid, owner) = caller(&header, connection).await?;
         let data = self.inner.store.load(uid);
@@ -389,12 +478,30 @@ impl Face {
         };
         let inner = self.inner.clone();
         let task_connection = connection.clone();
+        let camera = self.inner.camera_id();
         connection
             .executor()
             .spawn(
                 async move {
                     notify_camera(task_connection.clone()).await;
-                    run_enroll(&inner, &reporter, uid, id, &cancel, &receiver).await;
+                    match (&inner.backend, camera) {
+                        (Backend::Camera(setup), Some(camera)) => {
+                            let job = live::Job {
+                                inner: &inner,
+                                reporter: &reporter,
+                                setup,
+                                camera: &camera,
+                                uid,
+                                cancel: &cancel,
+                            };
+                            live::enroll(&job, id, &receiver).await;
+                        }
+                        // 그사이 카메라를 잃었다. 가짜 백엔드로 넘어가지 않는다
+                        (Backend::Camera(_), None) => {
+                            reporter.enroll("failed", 0.0, "ok", (0.0, 0.0)).await;
+                        }
+                        _ => run_enroll(&inner, &reporter, uid, id, &cancel, &receiver).await,
+                    }
                     inner.finish(&reporter.session);
                     notify_camera(task_connection).await;
                 },
@@ -463,6 +570,7 @@ impl Face {
         self.inner
             .store
             .save(uid, &data)
+            .and_then(|()| self.inner.store.delete_features(uid, &id))
             .map_err(|err| Error::Failed(err.to_string()))
     }
 
@@ -487,6 +595,7 @@ impl Face {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
     ) -> Result<String, Error> {
+        self.inner.refresh().await;
         self.inner.available()?;
         if purpose != "test" && purpose != "unlock" {
             return Err(Error::InvalidArgs(format!("unknown purpose {purpose:?}")));
@@ -536,12 +645,28 @@ impl Face {
         };
         let inner = self.inner.clone();
         let task_connection = connection.clone();
+        let camera = self.inner.camera_id();
         connection
             .executor()
             .spawn(
                 async move {
                     notify_camera(task_connection.clone()).await;
-                    run_verify(&inner, &reporter, uid, counts, &cancel).await;
+                    match (&inner.backend, camera) {
+                        (Backend::Camera(setup), Some(camera)) => {
+                            let job = live::Job {
+                                inner: &inner,
+                                reporter: &reporter,
+                                setup,
+                                camera: &camera,
+                                uid,
+                                cancel: &cancel,
+                            };
+                            live::verify(&job, &purpose, counts).await;
+                        }
+                        // 그사이 카메라를 잃었다. 가짜 백엔드로 넘어가지 않는다
+                        (Backend::Camera(_), None) => reporter.verify("no-match", "", 0.0).await,
+                        _ => run_verify(&inner, &reporter, uid, counts, &cancel).await,
+                    }
                     inner.finish(&reporter.session);
                     notify_camera(task_connection).await;
                 },
@@ -595,7 +720,7 @@ impl Face {
         #[zbus(header)] header: Header<'_>,
         #[zbus(connection)] connection: &Connection,
     ) -> Result<String, Error> {
-        if self.inner.backend != Backend::Fake {
+        if !matches!(self.inner.backend, Backend::Fake) {
             return Err(Error::Unavailable(
                 "only the fake backend simulates requests".into(),
             ));

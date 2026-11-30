@@ -34,6 +34,7 @@ face-unavailable-title = Face recognition is unavailable
 face-unavailable-service = Could not connect to the face service.
 face-unavailable-camera = No camera for face recognition was found on this device.
 face-unavailable-engine = The face recognition engine is not installed.
+face-unavailable-engine-error = The face recognition engine could not check the camera. Try again in a moment.
 face-unavailable-other = The face service says it cannot be used right now.
 face-fake-title = Test face recognition
 face-fake-description = This is the virtual machine test backend. It does not turn on a camera and returns scripted results.
