@@ -45,8 +45,8 @@ if [[ -n "${BUNTOS_TOOLS_TREE:-}" ]]; then
 	extra+=(--tools-tree="$BUNTOS_TOOLS_TREE")
 fi
 
-# 자체 컴포넌트(bunt-comp, bunt-shell, bunt-settings, bunt-packages, buntd-agent와 bunt, bunt-greeter와 bunt-lock)와 고친
-# foot(image/foot)을 빌드해 이미지에 넣을 트리로 모은다.
+# 자체 컴포넌트(bunt-comp, bunt-shell, bunt-settings, bunt-packages, buntd-agent와 bunt, bunt-greeter와 bunt-lock, 얼굴
+# 확인 서비스와 엔진)와 고친 foot(image/foot)을 빌드해 이미지에 넣을 트리로 모은다.
 # 지금은 빌드 VM과 아키텍처가 같은 보드만 지원한다. 다른 아키텍처는 CI에서 빌드한다.
 stage_components() {
 	local arch host
@@ -88,6 +88,15 @@ stage_components() {
 	# 얼굴 확인 서비스 (ADR-016, face/faced). 시스템 버스에서 org.buntos.Face1로 활성화된다. 유닛, D-Bus 설정, PAM
 	# 서비스는 그 크레이트의 data/root에 있다
 	install -D -m 0755 "$target/release/buntos-faced" "$out/stage/usr/libexec/buntos/buntos-faced"
+	# 얼굴 인식 엔진(face/engine): 서비스가 자식 프로세스로 띄워 libcamera의 카메라로 얼굴을 찾고 특징을 뽑는다. 이미지와
+	# 같은 Debian 스냅숏의 컨테이너에서 빌드하고, 소스가 그대로면 다시 빌드하지 않는다. 모델 두 파일과 그 라이선스는
+	# OpenCV Zoo에서 받아 sha256을 맞춘 것이다(face/engine/models.sh)
+	local engine models
+	engine=$("$repo/face/engine/build.sh" | tail -n 1)
+	install -D -m 0755 "$engine" "$out/stage/usr/libexec/buntos/buntos-face-engine"
+	models=$("$repo/face/engine/models.sh" | tail -n 1)
+	install -d "$out/stage/usr/share/buntos/face/models"
+	install -m 0644 "$models"/*.onnx "$models"/LICENSE-* "$out/stage/usr/share/buntos/face/models/"
 	# 크레이트의 data/root는 이미지 루트에 그대로 놓는다(안의 경로가 이미지 안의 경로다):
 	# 로그인 화면의 greetd·D-Bus 설정, 접근 정책의 polkit 동작, 얼굴 확인 서비스의 유닛 등
 	local crate

@@ -15,7 +15,12 @@ StateDirectory=buntos-face
 StateDirectoryMode=0700
 RuntimeDirectory=buntos-faced
 RuntimeDirectoryMode=0700
-# PAM(pam_unix)이 shadow를 읽고, 카메라 백엔드(2단계)가 /dev/media*, /dev/video*를 연다
+# 얼굴 인식 엔진(자식 프로세스)이 쓰는 Mesa의 셰이더 캐시. libcamera의 소프트 ISP가 GPU로 디베이어할 때 셰이더를
+# 컴파일한다. 서비스가 XDG_CACHE_HOME으로 넘긴다
+CacheDirectory=buntos-faced
+CacheDirectoryMode=0700
+# PAM(pam_unix)이 shadow를 읽는다. 얼굴 인식 엔진은 카메라(/dev/media*, /dev/video*, /dev/v4l-subdev*), dma-buf heap,
+# GPU의 렌더 노드를 연다. 그래서 장치는 막지 않는다(PrivateDevices 없음)
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
