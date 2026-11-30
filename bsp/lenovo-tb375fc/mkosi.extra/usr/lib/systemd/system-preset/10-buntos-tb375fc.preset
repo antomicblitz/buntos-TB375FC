@@ -17,3 +17,4 @@ enable buntos-bluetooth.service
 enable buntos-sound.service
 enable buntos-video.service
 enable buntos-charge.service
+enable buntos-sleep-keys.service

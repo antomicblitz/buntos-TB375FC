@@ -1772,6 +1772,7 @@ modprobe mediatek-drm
 |---|---|
 | 전원 키를 눌렀다 2초 안에 뗌 | 뗄 때 드라이버가 `KEY_POWER`를 누름과 뗌으로 함께 알리고, logind가 잠든다(`HandlePowerKey=suspend`). 잠들 때 컴포지터가 백라이트를 먼저 꺼서 바로 꺼진 것처럼 보인다 |
 | 잠든 동안 전원 키 | 깨어난다. 깨운 누름은 알리지 않아 다시 잠들지 않는다(복귀 뒤 0.5초까지 같다) |
+| 잠드는 도중 전원 키(2026-11-30) | 잠들지 않고 깨어 있는다. logind가 잠자기를 시작한 순간부터 센 누름이면 된다: 지연 억제를 기다리는 동안은 잠자기 작업이 시작할 때 보고(`buntos-sleep-keys.service`의 기록), 커널이 잠드는 중이면 `wakeup_count`로 그만둔다. 그 누름의 클릭은 잠자기 작업이 끝나기 전에 logind에 닿게 기다린다(BSP README) |
 | 2초에서 10초 사이에 뗌 | 아무 일도 없다 |
 | 10초 잡음 | 8초에 `emergency_sync`, 10초에 `kernel_power_off`. 두 번 다 `TOPSTATUS`로 키가 정말 눌려 있는지 본다. 기록: `Emergency Sync complete`, 2초 뒤 `the power key was held, powering off` |
 | 볼륨 올림을 함께 누름 | 강제 종료를 하지 않는다. 전원+볼륨 올림은 지금처럼 PMIC 리셋이다 |

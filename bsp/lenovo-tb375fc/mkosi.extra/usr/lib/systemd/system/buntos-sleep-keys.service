@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# TB375FC: notes the power key count each time logind begins a suspend
+# (PrepareForSleep(true)), so charge-sleep (the suspend job) counts presses from that
+# moment. logind ignores the power key while it waits for its delay inhibitors before the
+# job starts; without the note a press then was lost and the tablet went to sleep.
+[Unit]
+Description=Note the power key when a suspend begins
+After=dbus.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/buntos/charge-sleep mark
+Restart=always
+RestartSec=2
+RuntimeDirectory=buntos-sleep-keys
+RuntimeDirectoryMode=0700
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

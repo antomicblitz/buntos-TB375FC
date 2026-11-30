@@ -31,9 +31,12 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `buntos-bluetooth.service` | `btmtkbeif`를 올리고 `bluetooth-up`이 어댑터에 주소를 넣는다. 주소는 처음 켤 때 만들어 `/var/lib/buntos/bluetooth-address`에 둔다. 공장 주소를 쓰려면 이 파일을 바꾼다 | Wi-Fi 뒤 |
 | `buntos-sound.service` | AFE, MT6368 코덱, 앰프, 카드를 올리고 `persist`의 앰프 보정값을 읽기 전용으로 읽어 넣는다. 못 읽으면 드라이버가 앰프를 -30 dB 아래로 묶는다 | 로그인 화면 뒤 |
 | `buntos-charge.service` | 온도 감시(`charge-guard`: 배터리 40도, 커넥터 55도)를 먼저 걸고 충전 드라이버를 올린다. 끄려면 `systemctl stop`(이번 부팅), `systemctl disable`(다음 부팅부터) | 로그인 화면 뒤 |
+| `buntos-sleep-keys.service` | logind가 잠자기를 시작할 때마다 전원 키의 누름 횟수를 적는다(`charge-sleep mark`). 잠자기 작업이 그 뒤의 누름에 잠들지 않고 끝난다 | D-Bus 뒤 |
 | `buntos-video.service` | 디코더 쪽 버스와 IOMMU(`mtk-smi`, `mtk_iommu`), 전압 요청 블록(`mtk-dvfsrc`), 비디오 코프로세서(`mt6897-vcp`), 디코더(`mt6897-vdec`)를 차례대로 올리고, 그 뒤에 카메라 수신부(`mt6897-seninf`)와 캡처(`mt6897-camsv`)를 올린다(`libexec/buntos/video-up`). 카메라 둘도 코프로세서에 기대므로 그 뒤에 온다. 컴포지터가 화면을 처음 설정한 뒤(DSI 커넥터가 `enabled`)까지 기다린다. 그 전에 올리면 부팅 화면이 깨진다. 디코더 노드가 꺼진 커널이면 아무것도 하지 않는다 | 로그인 화면이 뜬 뒤 |
 
 전원 키: `logind.conf.d/50-tb375fc.conf`가 누르면 잠들게 하고, 10초 잡기는 커널이 한다(패치 0186). 컴퓨터에 꽂힌 USB 가젯은 컨트롤러가 잠들지 못하게 해서 `system-sleep/buntos-usb-gadget`가 잠든 동안 뗀다. 자세한 것은 [체크리스트 9.7절](../../docs/tb375fc/bringup-checklist.md)이다.
+
+잠자기 도중의 전원 키: 잠자기 작업(`charge-sleep`, 충전기가 없어도 이것이다)은 잠들기 바로 앞에 `/sys/power/wakeup_count`를 되써서, 잠드는 도중의 누름에 커널이 잠자기를 그만두게 한다. 누름은 logind가 잠자기를 시작한 순간(PrepareForSleep(true))부터 센다. 그 순간의 전원 키 횟수는 `buntos-sleep-keys.service`(`charge-sleep mark`)가 `/run/buntos-sleep-keys/keys`에 적는다. logind는 지연 억제(잠금 화면, 네트워크)를 기다리는 동안 전원 키를 버리므로, 그때의 누름도 잠자기 작업이 보고 잠들지 않고 끝낸다. 깨어 있는 동안 누른 전원 키는 드라이버가 뗄 때 클릭으로 알리므로, 전원 키로 끝나는 잠자기 작업은 키를 뗄 때까지 기다린다. 작업이 끝난 뒤에 닿은 클릭을 logind가 새 잠자기로 받지 않게 한다. 잠자기는 `mem` 하나만 시도한다(`sleep.conf.d/50-buntos-tb375fc.conf`). systemd가 다음 상태 `freeze`로 다시 잠들어 누름을 잃지 않게 한다.
 
 잠든 동안 충전: 충전기가 꽂혀 있으면 잠자기가 `libexec/buntos/charge-sleep`으로 간다(`systemd-suspend.service.d/50-buntos-charge-sleep.conf`). 순정처럼 RTC 알람으로 10초마다 화면 없이 깨어, 충전 드라이버가 온도와 전압을 다시 보고 깨어 있을 때와 같이 충전하게 한 뒤 다시 잠든다(패치 0205~0208). 차지 펌프가 도는 동안은 잠들지 않고 화면만 끈 채 깨어 있다. 키, 덮개, 충전기 뽑기에 끝나고, 기록은 `/var/log/buntos-charge/sleep.log`에 남는다. `charge-guard`의 30초 타이머는 잠든 시간을 세지 않으므로, `buntos-charge.service`가 도는 동안은 `charge-sleep`이 세 번 깰 때마다(30초) `charge-guard check`로 한 번 보게 한다. 충전기가 없으면 예전과 같은 잠자기다.
 
