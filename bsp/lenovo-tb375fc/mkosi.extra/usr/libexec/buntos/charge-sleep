@@ -25,6 +25,11 @@ the ExecStart of systemd-suspend.service:
   written back just before it, and the kernel gives the suspend up when a wakeup event
   (the press) comes after that. When another wakeup event stops it, it tries again a
   few times and then suspends without the guard.
+- The power key driver reports a press made while the system is up as a click when the
+  key is let go (a press that woke the system reports nothing). logind ignores the click
+  while this job runs, but after the job it starts a new suspend: the tablet woke and
+  went back to sleep (seen on 2026-11-30). So a job that ends for the power key waits
+  for the key to be let go and, when a click came, gives logind a moment for it.
 - The temperature guard of buntos-charge.service looks every 30 seconds by a timer that
   does not count time asleep. While that service runs, every third check here has it
   look once.
@@ -76,6 +81,13 @@ WAKEUP_COUNT_WAIT_S = 1.0
 # When another wakeup event stops a suspend, try again this often, then suspend unguarded
 BUSY_RETRIES = 5
 BUSY_WAIT_S = 0.2
+# A job that ends for the power key waits this long at most for the key to be let go,
+# looking this often (the key's wakeup source is active from the press to the release)
+LET_GO_WAIT_S = 1.0
+LET_GO_LOOK_S = 0.1
+# The driver reports the click right after the release; logind handles it within this
+CLICK_SEEN_S = 0.02
+CLICK_SETTLE_S = 0.2
 
 EV_KEY = 0x01
 KEY_POWER = 116
@@ -141,16 +153,38 @@ def can_watch():
             os.path.exists(PARAMS + "/sleep_check_ms"))
 
 
+def key_sources():
+    """The wakeup sources of the PMIC keys (the power key)"""
+    base = "/sys/class/wakeup"
+    return [f"{base}/{w}" for w in (os.listdir(base) if os.path.isdir(base) else [])
+            if read(f"{base}/{w}/name").endswith(":keys")]
+
+
 def key_count():
     """Events of the wakeup source of the PMIC keys (the power key). It counts at the
     press, also the press that woke the system, which reaches no input device"""
-    total = 0
-    base = "/sys/class/wakeup"
-    for w in os.listdir(base) if os.path.isdir(base) else []:
-        name = read(f"{base}/{w}/name")
-        if name.endswith(":keys"):
-            total += int(read(f"{base}/{w}/event_count", "0") or 0)
-    return total
+    return sum(int(read(f"{w}/event_count", "0") or 0) for w in key_sources())
+
+
+def key_held():
+    """True while the power key is down: its wakeup source is active until the release"""
+    return any(int(read(f"{w}/active_time_ms", "0") or 0) > 0 for w in key_sources())
+
+
+def let_go(fds):
+    """The job ends for the power key. Waits for the key to be let go and, when the driver
+    reported the press as a click, gives logind the moment to see it while this job still
+    runs: logind ignores it then, but after the job it would start a new suspend.
+    Returns what to log"""
+    start = time.monotonic()
+    end = start + LET_GO_WAIT_S
+    while key_held() and time.monotonic() < end:
+        time.sleep(LET_GO_LOOK_S)
+    held = time.monotonic() - start
+    if not user_input(fds, CLICK_SEEN_S):
+        return f"let go after {held:.2f} s, no click"
+    time.sleep(CLICK_SETTLE_S)
+    return f"let go after {held:.2f} s, click"
 
 
 class WakeupCountTimeout(Exception):
@@ -403,18 +437,29 @@ def watch(keys):
 
 def main():
     keys = key_count()
-    if not can_watch():
-        try:
-            return 1 if plain(keys) == "suspend failed" else 0
-        finally:
-            release_wakeups()
-    why = "error"
+    # The power key's input device, to see whether the driver reported a click (let_go)
+    fds = input_devices()
     try:
-        why = watch(keys)
+        if not can_watch():
+            try:
+                why = plain(keys)
+                if why == "key":
+                    let_go(fds)
+                return 1 if why == "suspend failed" else 0
+            finally:
+                release_wakeups()
+        why = "error"
+        try:
+            why = watch(keys)
+            if why == "key":
+                why += " (" + let_go(fds) + ")"
+        finally:
+            disarm()
+            log(f"end: {why}, " + state())
+        return 0
     finally:
-        disarm()
-        log(f"end: {why}, " + state())
-    return 0
+        for fd in fds:
+            os.close(fd)
 
 
 if __name__ == "__main__":
