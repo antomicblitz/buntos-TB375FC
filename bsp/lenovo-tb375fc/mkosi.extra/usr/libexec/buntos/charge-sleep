@@ -30,6 +30,12 @@ the ExecStart of systemd-suspend.service:
   while this job runs, but after the job it starts a new suspend: the tablet woke and
   went back to sleep (seen on 2026-11-30). So a job that ends for the power key waits
   for the key to be let go and, when a click came, gives logind a moment for it.
+- Presses count from the moment logind begins the suspend (PrepareForSleep(true)), not
+  from the start of this job. logind first waits for its delay inhibitors (the screen
+  lock, the network) and ignores the power key meanwhile; that took 0.9 seconds once and
+  a press then was lost (2026-11-30). "charge-sleep mark" (buntos-sleep-keys.service)
+  notes the key count at that moment, and a press after it ends the job before any
+  suspend. Without the note the count is taken when the job starts.
 - The temperature guard of buntos-charge.service looks every 30 seconds by a timer that
   does not count time asleep. While that service runs, every third check here has it
   look once.
@@ -88,6 +94,17 @@ LET_GO_LOOK_S = 0.1
 # The driver reports the click right after the release; logind handles it within this
 CLICK_SEEN_S = 0.02
 CLICK_SETTLE_S = 0.2
+# The power key count when logind began this suspend, the kernel's count of suspend
+# attempts then and the time (CLOCK_MONOTONIC), written by "charge-sleep mark"
+# (buntos-sleep-keys.service, its RuntimeDirectory). A note from an earlier suspend is
+# not used: suspends were tried since, or it is older than logind ever waits for its
+# delay inhibitors (InhibitDelayMaxSec, 5 seconds here)
+NOTE = "/run/buntos-sleep-keys/keys"
+NOTE_MAX_AGE_S = 30
+SUSPEND_STATS = "/sys/power/suspend_stats"
+SLEEP_SIGNAL = ("type='signal',sender='org.freedesktop.login1',"
+                "path='/org/freedesktop/login1',"
+                "interface='org.freedesktop.login1.Manager',member='PrepareForSleep'")
 
 EV_KEY = 0x01
 KEY_POWER = 116
@@ -169,6 +186,54 @@ def key_count():
 def key_held():
     """True while the power key is down: its wakeup source is active until the release"""
     return any(int(read(f"{w}/active_time_ms", "0") or 0) > 0 for w in key_sources())
+
+
+def suspend_attempts():
+    """Suspends the kernel tried since boot, whether they slept or failed"""
+    return sum(int(read(f"{SUSPEND_STATS}/{name}", "0") or 0) for name in ("success", "fail"))
+
+
+def note_keys():
+    """Notes the power key count as logind begins a suspend"""
+    new = NOTE + ".new"
+    with open(new, "w") as f:
+        f.write(f"{key_count()} {suspend_attempts()} {time.monotonic():.3f}\n")
+    os.replace(new, NOTE)
+
+
+def noted_keys():
+    """The power key count when logind began this suspend, or None. A note is used once"""
+    try:
+        with open(NOTE) as f:
+            keys, attempts, at = f.read().split()
+        os.unlink(NOTE)
+        keys, attempts, at = int(keys), int(attempts), float(at)
+    except (OSError, ValueError):
+        return None
+    if attempts != suspend_attempts() or not 0 <= time.monotonic() - at <= NOTE_MAX_AGE_S:
+        return None
+    return keys
+
+
+def mark():
+    """buntos-sleep-keys.service: notes the power key count each time logind begins a
+    suspend and drops the note when the suspend is over"""
+    monitor = subprocess.Popen(
+        ["busctl", "--system", "monitor", "--json=short", "--match=" + SLEEP_SIGNAL],
+        stdout=subprocess.PIPE, text=True)
+    for line in monitor.stdout:
+        try:
+            data = json.loads(line).get("payload", {}).get("data")
+        except (ValueError, AttributeError):
+            continue
+        try:
+            if data == [True]:
+                note_keys()
+            elif data == [False] and os.path.exists(NOTE):
+                os.unlink(NOTE)
+        except OSError as e:
+            print(f"charge-sleep mark: {e}", file=sys.stderr, flush=True)
+    return monitor.wait() or 1
 
 
 def let_go(fds):
@@ -436,7 +501,12 @@ def watch(keys):
 
 
 def main():
-    keys = key_count()
+    if sys.argv[1:] == ["mark"]:
+        return mark()
+    noted = noted_keys()
+    keys = noted if noted is not None else key_count()
+    if noted is not None and key_count() != noted:
+        log("power key while the suspend waited: not suspending")
     # The power key's input device, to see whether the driver reported a click (let_go)
     fds = input_devices()
     try:
