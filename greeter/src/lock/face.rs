@@ -8,6 +8,10 @@
 //! - 잠근 직후에는 시작하지 않는다(잠근 사람이 아직 화면 앞에 있다). 잠그고 2초가 지난 뒤 사람이 화면을 깨우거나
 //!   움직이면(키, 포인터, 손가락) 한 번 시작한다. 그 뒤로는 30초 동안 입력이 없다가 다시 오면 또 한 번 시작한다.
 //!   암호 칸 아래의 얼굴 기호를 누르면 언제든 다시 한다.
+//! - 잠자기에서 깨면(logind의 PrepareForSleep(false)) 입력을 기다리지 않고 곧바로 시작한다. 전원 키로 깨우면 그 누름은
+//!   커널이 삼켜 이 화면에 입력이 오지 않고, 깨운 사람은 이미 화면 앞에 있다(iPhone처럼). 잠들려 하면(true) 확인하던
+//!   것을 그만둔다(서비스도 카메라를 끈다). 이 화면이 다 뜨기 전에 잠들었다 깼으면, 서비스와 이어진 뒤에 시작한다:
+//!   깬 신호를 받았거나, 이 프로세스가 뜬 뒤로 잠든 시간(CLOCK_BOOTTIME − CLOCK_MONOTONIC)이 늘었으면.
 //! - 확인하는 동안 오른쪽 위에 초록 카메라 표시가 보인다. 잠긴 동안에는 메뉴 막대가 그려지지 않아 그 표시를 이 화면이
 //!   대신 보인다.
 //! - 암호를 치기 시작하면 얼굴 확인을 그만둔다.
@@ -27,6 +31,9 @@ use bunt_i18n::Translations;
 use gtk4::{self as gtk, gio, glib, prelude::*};
 
 const NAME: &str = "org.buntos.Face1";
+const LOGIN1: &str = "org.freedesktop.login1";
+const LOGIN1_PATH: &str = "/org/freedesktop/login1";
+const LOGIN1_MANAGER: &str = "org.freedesktop.login1.Manager";
 const PATH: &str = "/org/buntos/Face1";
 const INTERFACE: &str = "org.buntos.Face1";
 const ERROR_PREFIX: &str = "org.buntos.Face1.Error.";
@@ -42,6 +49,8 @@ const GLYPH_SIZE: i32 = 30;
 const CALL_TIMEOUT: i32 = 5000;
 /// 암호로 푼 뒤 서비스에 알리는 호출. 잠금 화면은 곧 끝나므로 짧게 기다린다
 const NOTE_TIMEOUT: i32 = 1000;
+/// 이 프로세스가 뜬 뒤로 잠든 시간이 이만큼 늘었으면 잠들었다 깬 것이다 (두 시계를 따로 읽는 틈보다 훨씬 크다)
+const SLEPT: Duration = Duration::from_millis(100);
 
 /// VerifyStatus 신호: (세션, 상태, 맞은 모습이나 까닭, 걸린 초)
 type Update = (String, String, String, f64);
@@ -72,6 +81,8 @@ struct Widgets {
 pub struct Face {
     tr: Rc<Translations>,
     proxy: RefCell<Option<gio::DBusProxy>>,
+    /// logind (잠자기에서 깨는 것을 안다)
+    login1: RefCell<Option<gio::DBusProxy>>,
     state: Cell<State>,
     /// 얼굴을 등록했다. 암호로 풀었을 때 서비스에 알린다
     enrolled: Cell<bool>,
@@ -84,6 +95,10 @@ pub struct Face {
     last_activity: Cell<Option<Instant>>,
     /// 다음 입력에 스스로 시작한다
     armed: Cell<bool>,
+    /// 서비스와 이어지기 전에 깼다: 이어지면 곧바로 시작한다
+    woke_early: Cell<bool>,
+    /// 이 프로세스가 떴을 때까지 잠들어 있던 시간
+    asleep_at_start: Duration,
     widgets: RefCell<Option<Widgets>>,
     on_match: RefCell<Option<Rc<dyn Fn()>>>,
 }
@@ -93,6 +108,7 @@ impl Face {
         let face = Rc::new(Self {
             tr,
             proxy: RefCell::default(),
+            login1: RefCell::default(),
             state: Cell::new(State::Off),
             enrolled: Cell::new(false),
             session: RefCell::default(),
@@ -101,10 +117,13 @@ impl Face {
             since: Cell::new(Instant::now()),
             last_activity: Cell::new(None),
             armed: Cell::new(true),
+            woke_early: Cell::new(false),
+            asleep_at_start: time_asleep(),
             widgets: RefCell::default(),
             on_match: RefCell::default(),
         });
         face.connect();
+        face.watch_sleep();
         face
     }
 
@@ -251,6 +270,81 @@ impl Face {
         );
     }
 
+    /// logind의 잠자기 신호를 듣는다. 잠들려 하면(PrepareForSleep(true)) 확인을 그만두고, 깬 뒤(false) 곧바로
+    /// 얼굴을 확인한다
+    fn watch_sleep(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        gio::DBusProxy::for_bus(
+            gio::BusType::System,
+            gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES | gio::DBusProxyFlags::DO_NOT_AUTO_START,
+            None,
+            LOGIN1,
+            LOGIN1_PATH,
+            LOGIN1_MANAGER,
+            gio::Cancellable::NONE,
+            move |result| {
+                let proxy = match result {
+                    Ok(proxy) => proxy,
+                    Err(err) => {
+                        eprintln!("bunt-lock: {LOGIN1}: {err}");
+                        return;
+                    }
+                };
+                let signal_weak = weak.clone();
+                proxy.connect_local("g-signal", false, move |values| {
+                    let name = values.get(2).and_then(|value| value.get::<String>().ok());
+                    let sleeping = values
+                        .get(3)
+                        .and_then(|value| value.get::<glib::Variant>().ok())
+                        .and_then(|parameters| parameters.get::<(bool,)>());
+                    if let (Some(face), Some("PrepareForSleep"), Some((sleeping,))) =
+                        (signal_weak.upgrade(), name.as_deref(), sleeping)
+                    {
+                        if sleeping {
+                            face.going_to_sleep();
+                        } else {
+                            face.woke();
+                        }
+                    }
+                    None
+                });
+                // 신호를 받는 동안 프록시를 쥐고 있는다
+                if let Some(face) = weak.upgrade() {
+                    face.login1.replace(Some(proxy));
+                }
+            },
+        );
+    }
+
+    /// 잠들려 한다: 확인하던 것을 그만둔다. 서비스도 카메라를 끄지만, 이 화면이 먼저 대기 모양으로 돌아간다
+    fn going_to_sleep(&self) {
+        self.woke_early.set(false);
+        match self.state.get() {
+            State::Scanning => {
+                eprintln!("bunt-lock: going to sleep; the face check stops");
+                self.cancel();
+                self.show(State::Ready, "");
+            }
+            State::Failed => self.show(State::Ready, ""),
+            _ => {}
+        }
+    }
+
+    /// 잠자기에서 깼다: 깨운 사람이 화면 앞에 있으니 입력을 기다리지 않고 확인한다. 서비스와 아직 이어지지 않았으면
+    /// (Off) 이어진 뒤에 한다. 얼굴 인식을 쓰지 않아 Off라면 이어진 뒤에도 Off라 아무것도 하지 않는다
+    fn woke(self: &Rc<Self>) {
+        self.last_activity.set(Some(Instant::now()));
+        self.armed.set(false);
+        match self.state.get() {
+            State::Ready | State::Failed => {
+                eprintln!("bunt-lock: woke from sleep");
+                self.start();
+            }
+            State::Off => self.woke_early.set(true),
+            _ => {}
+        }
+    }
+
     fn attach(self: &Rc<Self>, proxy: gio::DBusProxy) {
         let weak = Rc::downgrade(self);
         proxy.connect_local("g-signal", false, move |values| {
@@ -278,6 +372,12 @@ impl Face {
                     eprintln!("bunt-lock: face recognition is on for unlocking");
                 }
                 face.show(if unlock { State::Ready } else { State::Off }, "");
+                // 이어지기 전에 잠들었다 깼다 (깬 신호를 받았거나, 신호를 듣기 전에 지나갔다)
+                let slept = time_asleep().saturating_sub(face.asleep_at_start) >= SLEPT;
+                if unlock && (face.woke_early.take() || slept) {
+                    eprintln!("bunt-lock: woke from sleep before the face service answered");
+                    face.woke();
+                }
             }
         });
     }
@@ -500,4 +600,23 @@ pub fn is_activity(event: &gtk::gdk::Event) -> bool {
             | EventType::Scroll
             | EventType::MotionNotify
     )
+}
+
+/// 켠 뒤로 잠들어 있던 시간. CLOCK_BOOTTIME은 잠든 동안에도 가고 CLOCK_MONOTONIC은 멈춘다
+fn time_asleep() -> Duration {
+    fn read(clock: libc::clockid_t) -> Duration {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: now는 이 함수의 timespec이고 clock_gettime은 그것만 쓴다
+        if unsafe { libc::clock_gettime(clock, &mut now) } != 0 {
+            return Duration::ZERO;
+        }
+        Duration::new(
+            u64::try_from(now.tv_sec).unwrap_or(0),
+            u32::try_from(now.tv_nsec).unwrap_or(0),
+        )
+    }
+    read(libc::CLOCK_BOOTTIME).saturating_sub(read(libc::CLOCK_MONOTONIC))
 }

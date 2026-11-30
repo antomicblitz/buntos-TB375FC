@@ -629,6 +629,12 @@ impl FaceSection {
                     sheet.status(update);
                 }
             }
+            "EnrollPreview" => {
+                let sheet = self.enroll.borrow().clone();
+                if let Some(sheet) = sheet {
+                    sheet.preview(parameters);
+                }
+            }
             "VerifyStatus" => {
                 let sheet = self.test.borrow().clone();
                 if let (Some(sheet), Some(update)) = (sheet, parameters.get::<VerifyUpdate>()) {
@@ -1233,6 +1239,7 @@ impl EnrollSheet {
             match result.map(|reply| reply.get::<(String,)>()) {
                 Ok(Some((session,))) => {
                     sheet.session.replace(Some(session));
+                    sheet.ring.set_preview(None);
                     sheet.ring.update(Ring::default());
                     sheet.main.set_text(&section.tr().get("face-hint-start"));
                     sheet.sub.set_text("");
@@ -1279,6 +1286,28 @@ impl EnrollSheet {
         }
         self.resume.set_visible(false);
         self.window.set_default_widget(None::<&gtk::Widget>);
+    }
+
+    /// 서비스가 보낸 카메라 미리 보기 (EnrollPreview: 세션, 너비, 높이, RGB). 이 창의 세션 것만 등록 원에 그린다
+    fn preview(&self, parameters: &glib::Variant) {
+        if parameters.n_children() != 4
+            || self.finished.get()
+            || self.session.borrow().as_deref() != parameters.child_value(0).str()
+        {
+            return;
+        }
+        let (Some(width), Some(height)) = (
+            parameters.child_value(1).get::<u32>(),
+            parameters.child_value(2).get::<u32>(),
+        ) else {
+            return;
+        };
+        let pixels = parameters.child_value(3);
+        if let Ok(rgb) = pixels.fixed_array::<u8>()
+            && let Some(surface) = preview_surface(width, height, rgb)
+        {
+            self.ring.set_preview(Some(surface));
+        }
     }
 
     /// 서비스가 알린 등록 상태
@@ -1364,6 +1393,7 @@ impl EnrollSheet {
         };
         let tr = section.tr();
         self.finished.set(true);
+        self.ring.set_preview(None);
         let (glyph, title, text) = match (ok, self.alternate) {
             (true, false) => (
                 GlyphState::Success,
@@ -1662,6 +1692,8 @@ mod ring_imp {
     #[derive(Default)]
     pub(super) struct EnrollRing {
         pub(super) ring: Cell<Ring>,
+        /// 카메라 미리 보기 (등록하는 동안 서비스가 보낸다). 없으면 사람 모양 그림을 그린다
+        pub(super) preview: RefCell<Option<gtk::cairo::ImageSurface>>,
     }
 
     #[glib::object_subclass]
@@ -1700,7 +1732,13 @@ mod ring_imp {
             cr.scale(size / RING_BOARD, size / RING_BOARD);
             let lit = widget.color();
             let unlit = widget.parent().map(|parent| parent.color()).unwrap_or(lit);
-            draw_ring(&cr, self.ring.get(), &lit, &unlit);
+            draw_ring(
+                &cr,
+                self.ring.get(),
+                self.preview.borrow().as_ref(),
+                &lit,
+                &unlit,
+            );
         }
     }
 }
@@ -1720,6 +1758,33 @@ impl EnrollRing {
         self.imp().ring.set(ring);
         self.queue_draw();
     }
+
+    fn set_preview(&self, preview: Option<gtk::cairo::ImageSurface>) {
+        self.imp().preview.replace(preview);
+        self.queue_draw();
+    }
+}
+
+/// 서비스가 보낸 RGB(한 줄에 width × 3바이트)를 cairo가 그리는 그림으로 바꾼다. 크기가 맞지 않으면 None
+fn preview_surface(width: u32, height: u32, rgb: &[u8]) -> Option<gtk::cairo::ImageSurface> {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || w > 1024 || h > 1024 || rgb.len() != w * h * 3 {
+        return None;
+    }
+    // cairo의 RGB24는 화소마다 이 컴퓨터의 바이트 순서로 된 32비트 0xXXRRGGBB다
+    let mut data = Vec::with_capacity(w * h * 4);
+    for [red, green, blue] in rgb.as_chunks::<3>().0 {
+        let value = 0xff00_0000 | u32::from(*red) << 16 | u32::from(*green) << 8 | u32::from(*blue);
+        data.extend_from_slice(&value.to_ne_bytes());
+    }
+    gtk::cairo::ImageSurface::create_for_data(
+        data,
+        gtk::cairo::Format::Rgb24,
+        width as i32,
+        height as i32,
+        (w * 4) as i32,
+    )
+    .ok()
 }
 
 fn set_color(cr: &gtk::cairo::Context, color: &gdk::RGBA, alpha: f64) {
@@ -1737,7 +1802,13 @@ fn on_circle(center: f64, radius: f64, degrees: f64) -> (f64, f64) {
     (center + radius * sin, center - radius * cos)
 }
 
-fn draw_ring(cr: &gtk::cairo::Context, ring: Ring, lit: &gdk::RGBA, unlit: &gdk::RGBA) {
+fn draw_ring(
+    cr: &gtk::cairo::Context,
+    ring: Ring,
+    preview: Option<&gtk::cairo::ImageSurface>,
+    lit: &gdk::RGBA,
+    unlit: &gdk::RGBA,
+) {
     let center = RING_BOARD / 2.0;
     // 눈금: 채우기는 원의 왼쪽(270도)에서 시작해 시계 방향으로 간다. 끝이 둥근 3px 선이라 양 끝을 1.5px 줄인다
     cr.set_line_width(3.0);
@@ -1759,20 +1830,34 @@ fn draw_ring(cr: &gtk::cairo::Context, ring: Ring, lit: &gdk::RGBA, unlit: &gdk:
         let _ = cr.stroke();
     }
 
-    // 안쪽 원: 카메라 미리 보기 자리지만 사진은 보이지 않는다. 사람 모양 그림만 그린다
+    // 안쪽 원: 카메라 미리 보기(서비스가 얼굴을 가운데에 두고 거울처럼 보낸다). 영상이 오기 전과 시험용 백엔드에서는
+    // 사람 모양 그림이 고개 방향을 따라 움직인다
     let _ = cr.save();
     cr.new_path();
     cr.arc(center, center, PREVIEW_RADIUS, 0.0, 2.0 * PI);
     cr.clip();
     cr.set_source_rgb(58.0 / 255.0, 58.0 / 255.0, 60.0 / 255.0);
     let _ = cr.paint();
-    // 고개 방향을 그림의 옮김으로 (yaw 25도 → 16px, pitch 15도 → 12px)
-    let dx = ring.yaw / 25.0 * 16.0;
-    let dy = -ring.pitch / 15.0 * 12.0;
-    let alpha = if ring.dim { 0.3 } else { 1.0 };
-    person(cr, center + dx, center + dy, ring.scale, alpha);
-    if ring.two {
-        person(cr, center + 86.0, center - 4.0, 0.48, 0.6);
+    if let Some(surface) = preview {
+        let _ = cr.save();
+        cr.translate(center - PREVIEW_RADIUS, center - PREVIEW_RADIUS);
+        cr.scale(
+            2.0 * PREVIEW_RADIUS / f64::from(surface.width()),
+            2.0 * PREVIEW_RADIUS / f64::from(surface.height()),
+        );
+        let _ = cr.set_source_surface(surface, 0.0, 0.0);
+        cr.source().set_filter(gtk::cairo::Filter::Good);
+        let _ = cr.paint();
+        let _ = cr.restore();
+    } else {
+        // 고개 방향을 그림의 옮김으로 (yaw 25도 → 16px, pitch 15도 → 12px)
+        let dx = ring.yaw / 25.0 * 16.0;
+        let dy = -ring.pitch / 15.0 * 12.0;
+        let alpha = if ring.dim { 0.3 } else { 1.0 };
+        person(cr, center + dx, center + dy, ring.scale, alpha);
+        if ring.two {
+            person(cr, center + 86.0, center - 4.0, 0.48, 0.6);
+        }
     }
     if ring.done {
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.25);
@@ -1863,6 +1948,16 @@ mod tests {
         assert_eq!(text(1), "추가 모습 1과 맞았습니다 · 0.7초");
         assert_eq!(text(2), "추가 모습 2와 맞았습니다 · 0.7초");
         assert_eq!(text(3), "추가 모습 3과 맞았습니다 · 0.7초");
+    }
+
+    #[test]
+    fn a_preview_becomes_a_cairo_picture_of_the_same_size() {
+        let mut rgb = vec![0u8; 4 * 2 * 3];
+        rgb[..3].copy_from_slice(&[0x12, 0x34, 0x56]);
+        let surface = preview_surface(4, 2, &rgb).unwrap();
+        assert_eq!((surface.width(), surface.height()), (4, 2));
+        assert!(preview_surface(4, 2, &rgb[1..]).is_none(), "wrong length");
+        assert!(preview_surface(0, 2, &[]).is_none());
     }
 
     #[test]

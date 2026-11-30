@@ -1,4 +1,4 @@
-# buntOS 설계안 v0.8.29
+# buntOS 설계안 v0.8.30
 
 - 상태: 초안 (Draft)
 - 작성일: 2026-10-27
@@ -13,6 +13,7 @@
   - v0.8.26 (2026-11-30): 13장의 ADR-016 행에 단계 0(TB375FC 앞 카메라)을 마친 것과 시제품 엔진을 OpenCV로 바꾸자는 제안을 적었다
   - v0.8.27 (2026-11-30): 13장의 ADR-016 행에 사람의 결정을 적었다: 시제품 엔진은 Debian의 OpenCV(YuNet·SFace)다
   - v0.8.28 (2026-11-30): 10장에 얼굴 인식 1단계의 시험 도구 `face/probe/`를 더했다. 13장의 ADR-016 행에 1단계를 C++ 도구로 시작한 것과, 2단계 전에 Visage(선택지 F)와 견주는 것을 적었다
+  - v0.8.30 (2026-11-30): 10장에 얼굴 인식 엔진 `face/engine/`을 더하고 `face/faced/`의 줄을 고쳤다(카메라 백엔드). 13장의 ADR-016 행에 2단계를 C로 정한 사람의 결정과 만든 것을 적었다. 11장의 잠자기: 컴포지터가 잠금 화면이 그려진 뒤에 잠자기를 놓는다
   - v0.8.29 (2026-11-30): 10장에 얼굴 확인 서비스 `face/faced/`와 얼굴 기호 `face/glyph/`를 더했다. 13장의 ADR-016 행에 1단계의 진짜 얼굴 결과와 먼저 만든 화면(가짜 백엔드)을 적었다
   - v0.8.17 (2026-11-17): 11장에 Dock이 Orca의 아이콘을 보이지 못하던 것을 적었다: 셸이 창의 앱 ID와 이름이 같은 .desktop 파일만 찾았다. `shell/src/apps.rs`가 StartupWMClass로도 찾는다
   - v0.8.18 (2026-11-17): 11장에 키보드의 Caps Lock 불이 켜지지 않던 것과 Caps Lock 키로 입력 소스를 바꾸는 것을 적었다: 컴포지터가 키보드의 불을 맞추지 않았다. `comp/src/caps_lock.rs`가 짧게 누른 것과 길게 누른 것을 나눈다. ⌃V가 여러 번 붙고 ⌃C 뒤에 ㅊ이 찍히던 것도 적었다: 키 반복 지연의 기본값이 0.2초였고, 바꾼 값이 입력기에 가지 않았다
@@ -393,7 +394,7 @@ macOS 26의 화면 잠금(⌃⌘Q), 로그아웃(⇧⌘Q), 응용 프로그램 �
   - 컴포지터는 특권 클라이언트(셸, 입력기, 잠금 화면)를 이름만 적었으면 세션의 PATH가 아니라 시스템 디렉터리(`/usr/local/bin`, `/usr/bin`, `/bin`)에서만 찾고, 입력기와 잠금 화면에는 PATH도 그 디렉터리로 준다. greetd가 읽는 `~/.profile`은 사용자가 쓸 수 있는 `~/.local/bin`을 PATH 앞에 둘 수 있어, 같은 사용자 프로그램이 그곳에 `bunt-lock`이나 `fcitx5`라는 파일을 두고 원래 프로세스를 끝내면 컴포지터가 다시 띄울 때 그 파일이 잠금 해제나 키보드 잡기를 얻을 수 있었다.
   - 한계: 컴포지터도 그 사용자로 돈다. 커널의 ptrace 제한(Yama `ptrace_scope`)이 0이면 같은 사용자 프로그램이 컴포지터에 붙어 잠금 상태를 바꿀 수 있다. 막으려면 이미지에서 `kernel.yama.ptrace_scope`를 1 이상으로 두거나 컴포지터도 덤프를 끈다(컴포지터의 코어 덤프를 잃는다).
   - 잠긴 동안에도 입력 소스 전환, 가상 터미널 전환, 세션 끝내기(Ctrl+Alt+Backspace)는 듣는다. 세션 끝내기는 잠금을 푸는 것이 아니라 저장하지 않은 앱과 함께 세션을 끝내고 로그인 화면으로 가는 것이다. 잠금 화면이 멈추거나 거듭 죽을 때 사람이 빠져나갈 길로 남긴다.
-  - 잠자기: logind에 잠자기 delay 억제(Inhibit "sleep")를 잡아 두고, PrepareForSleep(true)이 오면 백라이트를 끄고(logind SetBrightness, 깨어나면 원래 밝기로 돌린다) 잠근 장면을 낸 뒤(3초까지 기다린다) 놓는다. 깨어나면 다시 잡는다. 잠긴 상태는 logind의 LockedHint로도 알린다. logind 연동은 잠금 화면이 설정된 세션에만 켠다.
+  - 잠자기: logind에 잠자기 delay 억제(Inhibit "sleep")를 잡아 두고, PrepareForSleep(true)이 오면 백라이트를 끄고(logind SetBrightness, 깨어나면 원래 밝기로 돌린다) 잠금 화면이 모든 화면에 그려진 뒤(3초까지 기다린다) 놓는다. 깨어나면 다시 잡는다. 전에는 검은 잠긴 장면만 내고 놓아, 잠금 화면 프로세스가 뜨는 도중에 언 채 잠들었다가 깬 뒤에야 마저 떴다(깬 화면이 한동안 검고 얼굴 확인도 시작하지 않았다. TB375FC 2026-11-30). 잠긴 상태는 logind의 LockedHint로도 알린다. logind 연동은 잠금 화면이 설정된 세션에만 켠다.
   - 가상 기기에서는 잠자기를 끈다. 잠든 VM은 깨울 장치가 없어, 잠자기 직전에 가린 검은 화면에서 키보드·마우스가 듣지 않은 채 멈췄다(QEMU virt(aarch64)는 S3가 없어 커널이 s2idle로만 잠들고, virtio 입력 장치는 깨우는 장치가 아니다). `buntos-vm-sleep.service`가 `ConditionVirtualization=vm`일 때만 `/run/systemd/sleep.conf.d`에 `AllowSuspend=no`(최대 절전 포함)를 놓아 logind의 CanSuspend가 no가 되고, `systemctl suspend`와 잠자기 키도 거절된다. 셸은 CanSuspend가 yes나 challenge가 아니면 로고 메뉴의 잠자기를 흐리게 둔다. 실기기는 그대로 잠든다.
   - 로그인 화면(`greeter.toml`)에는 잠금 화면이 없으므로 잠그지 않는다.
   - AI 에이전트는 잠긴 동안 아무것도 읽거나 하지 못하고, 잠금 화면도 읽지 못한다(6.3절, 6.5절).
@@ -1070,7 +1071,8 @@ buntOS/
   settings/               bunt-settings, 시스템 설정 앱 (Rust)
   packages/               bunt-packages, 패키지 매니저 (Rust)
   agent/                  buntd-agent, bunt CLI, MCP 어댑터 (Rust)
-  face/faced/             얼굴 확인 서비스 buntos-faced (root, 시스템 버스의 org.buntos.Face1, ADR-016). 지금은 가상 기기의 가짜 백엔드뿐
+  face/engine/            얼굴 인식 엔진 buntos-face-engine (C++, libcamera, OpenCV의 YuNet·SFace). 얼굴 확인 서비스가 일마다 자식 프로세스로 띄운다
+  face/faced/             얼굴 확인 서비스 buntos-faced (root, 시스템 버스의 org.buntos.Face1, ADR-016). 카메라 백엔드(엔진)와 가상 기기의 가짜 백엔드
   face/glyph/             얼굴 인식 기호 (셸, 시스템 설정, 잠금 화면이 같이 쓰는 GTK 위젯)
   face/probe/             얼굴 인식 잠금 해제(ADR-016) 1단계의 시험 도구 buntos-face-probe (C++, libcamera, OpenCV)
   i18n/                   Fluent 리소스 (ko, en)와 이를 읽는 공용 크레이트 bunt-i18n
@@ -1589,7 +1591,7 @@ Phase 2는 Phase 3~5와 병행한다. Phase 3~5의 종료 조건은 QEMU(양 아
 | ADR-001 | 시스템 앱 UI 툴킷 GTK4 vs Qt6 | Phase 1 | 동일 시제품 앱으로 a11y 트리 품질, 한글 IME, 메모리 실측 비교. GTK4 쪽 시제품은 bunt-shell v0와 bunt-settings v0로 있고, Qt6 시제품과 측정은 아직이다 |
 | ADR-003 | x86 바이너리 호환 FEX-Emu vs box64 | Phase 5 | 대표 워크로드 벤치마크 |
 | ADR-005 | UI 폰트 | Phase 4 | 렌더링 품질/메모리 실측 |
-| ADR-016 | 얼굴 인식 잠금 해제: 얼굴 확인 서비스(root, D-Bus)와 얇은 PAM 모듈, 화면은 buntOS가 (제안) | 시제품 뒤 | TB375FC 앞 카메라(적외선 없음)로 시제품을 만들어 재고 나머지를 사람이 정한다(2026-11-26 사람의 결정). 단계 0(카메라)은 2026-11-30에 마쳤고, 같은 날 시제품 엔진을 Debian의 OpenCV(YuNet·SFace)로, 1단계 도구를 C++(`face/probe/`)로 정했다(사람의 결정). 첫날 시험 무늬로 카메라와 엔진이 돌았고, 진짜 얼굴로 등록 한 번과 확인 다섯 번이 모두 맞았다(두 번째부터 0.64~0.75초). 사람의 요청으로 화면(사용자 및 그룹, 잠금 화면, 메뉴 막대의 카메라 표시)과 가짜 백엔드의 서비스 `face/faced/`를 먼저 만들었다. 카메라 백엔드와 PAM 모듈이 남았고, 그 전에 Visage(선택지 F)와 견준다 |
+| ADR-016 | 얼굴 인식 잠금 해제: 얼굴 확인 서비스(root, D-Bus)와 얇은 PAM 모듈, 화면은 buntOS가 (제안) | 시제품 뒤 | TB375FC 앞 카메라(적외선 없음)로 시제품을 만들어 재고 나머지를 사람이 정한다(2026-11-26 사람의 결정). 단계 0(카메라)은 2026-11-30에 마쳤고, 같은 날 시제품 엔진을 Debian의 OpenCV(YuNet·SFace)로, 1단계 도구를 C++(`face/probe/`)로 정했다(사람의 결정). 첫날 시험 무늬로 카메라와 엔진이 돌았고, 진짜 얼굴로 등록 한 번과 확인 다섯 번이 모두 맞았다(두 번째부터 0.64~0.75초). 사람의 요청으로 화면(사용자 및 그룹, 잠금 화면, 메뉴 막대의 카메라 표시)과 가짜 백엔드의 서비스 `face/faced/`를 먼저 만들었다. 2단계는 C(우리 서비스를 키운다)로 정했다(2026-11-30 사람의 결정, 잠금 화면이 서비스에 바로 묻는 것도 그대로). 엔진 `face/engine/`과 카메라 백엔드, 이미지 레시피를 만들었고, TB375FC에서 사람의 확인이 남았다. PAM 모듈(sudo, 관리자 인증)은 3단계다 |
 
 결정됨
 

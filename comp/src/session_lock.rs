@@ -84,7 +84,7 @@ const STABLE_RUN: Duration = Duration::from_secs(60);
 /// 것을 끝내고 다시 띄워 같은 기다림을 처음부터 되풀이하므로, 기다림이 풀릴 때까지 잠금 화면이 뜨지 못한다.
 /// 전에는 20초라, 포털을 25초씩 기다리던 잠금 화면이 91초 동안 뜨지 못했다(TB375FC, 2026-11-17)
 const START_TIMEOUT: Duration = Duration::from_secs(30);
-/// 잠자기 직전 잠긴 장면을 그리지 못해도 이만큼 뒤에는 잠자기를 놓는다. logind는 늦어도 InhibitDelayMaxSec
+/// 잠자기 직전 잠금 화면을 그리지 못해도 이만큼 뒤에는 잠자기를 놓는다. logind는 늦어도 InhibitDelayMaxSec
 /// (기본 5초) 뒤에는 잠든다
 const SLEEP_WAIT: Duration = Duration::from_secs(3);
 
@@ -96,8 +96,8 @@ pub struct SessionLock {
     client: LockClient,
     /// 화면(출력 이름)마다 검은 바탕. 요소 ID가 프레임마다 같아야 다시 그릴 손상이 생기지 않는다
     backdrops: HashMap<String, SolidColorBuffer>,
-    /// 잠긴 장면을 모든 화면에 낸 뒤 logind의 잠자기 지연 잠금을 놓는다
-    release_sleep: bool,
+    /// 잠금 화면을 모든 화면에 낸 뒤 logind의 잠자기 지연 잠금을 놓는다. 잠자기를 청한 때
+    release_sleep: Option<Instant>,
 }
 
 struct Locked {
@@ -112,8 +112,10 @@ struct Locked {
     surfaces: Vec<(Output, LockSurface)>,
     /// 잠긴 장면을 내보낸 화면 (출력 이름)
     blanked: HashSet<String>,
-    /// 이번 프레임에 잠긴 장면을 그리는 화면
-    drawing: HashSet<String>,
+    /// 잠금 화면(버퍼를 붙인 잠금 표면)까지 내보낸 화면
+    shown: HashSet<String>,
+    /// 이번 프레임에 잠긴 장면을 그리는 화면과, 그 장면에 잠금 화면이 들었는지
+    drawing: HashMap<String, bool>,
     /// 잠그기 전의 키보드 포커스. 풀면 돌려준다
     previous_focus: Option<WlSurface>,
 }
@@ -154,7 +156,7 @@ impl SessionLock {
             locked: None,
             client: LockClient::default(),
             backdrops: HashMap::new(),
-            release_sleep: false,
+            release_sleep: None,
         }
     }
 
@@ -193,7 +195,11 @@ impl SessionLock {
     ) -> Option<Vec<OutputRenderElements>> {
         let locked = self.locked.as_mut()?;
         let mut elements = Vec::new();
+        let mut with_lock_screen = false;
         if let Some(surface) = locked.surface_on(output) {
+            with_lock_screen =
+                with_renderer_surface_state(surface.wl_surface(), |state| state.buffer().is_some())
+                    .unwrap_or(false);
             // 화면 크기나 배율이 바뀌면 새 크기를 알린다. 알린 크기와 같으면 보내지 않는다
             surface.with_pending_state(|state| state.size = Some(lock_size(size)));
             surface.send_configure();
@@ -218,7 +224,7 @@ impl SessionLock {
         elements.push(OutputRenderElements::Solid(
             SolidColorRenderElement::from_buffer(backdrop, (0, 0), scale, 1.0, Kind::Unspecified),
         ));
-        locked.drawing.insert(output.name());
+        locked.drawing.insert(output.name(), with_lock_screen);
         Some(elements)
     }
 
@@ -266,22 +272,23 @@ impl BuntState {
         self.spawn_lock_client();
     }
 
-    /// 잠자기 직전 (logind PrepareForSleep): 잠그고, 잠긴 장면을 모든 화면에 낸 뒤 잠자기를 늦추던 logind 잠금을
-    /// 놓는다. 깨어난 화면에 잠그기 전의 앱이 보이지 않게 한다
+    /// 잠자기 직전 (logind PrepareForSleep): 잠그고, 잠금 화면을 모든 화면에 낸 뒤 잠자기를 늦추던 logind 잠금을
+    /// 놓는다. 깨어난 화면에 잠그기 전의 앱이 보이지 않고, 깨면 잠금 화면이 곧바로 보인다
     pub fn lock_before_sleep(&mut self) {
         self.lock_screen("going to sleep");
         if !self.session_lock.is_locked() {
             self.session.release_sleep_inhibitor();
             return;
         }
-        self.session_lock.release_sleep = true;
+        self.session_lock.release_sleep = Some(Instant::now());
         self.confirm_lock_if_blanked();
-        // 화면을 그리지 못하는 동안(다른 가상 터미널에 있을 때 등)에도 잠자기를 너무 늦추지 않는다
+        // 화면을 그리지 못하는 동안(다른 가상 터미널에 있을 때 등)이나 잠금 화면이 늦게 뜰 때도 잠자기를 너무 늦추지
+        // 않는다
         let timer =
             self.loop_handle
                 .insert_source(Timer::from_duration(SLEEP_WAIT), |_, _, state| {
-                    if std::mem::take(&mut state.session_lock.release_sleep) {
-                        tracing::warn!("could not show the locked screen before sleeping");
+                    if state.session_lock.release_sleep.take().is_some() {
+                        tracing::warn!("could not show the lock screen before sleeping");
                         state.session.release_sleep_inhibitor();
                     }
                     TimeoutAction::Drop
@@ -329,7 +336,8 @@ impl BuntState {
             pending: None,
             surfaces: Vec::new(),
             blanked: HashSet::new(),
-            drawing: HashSet::new(),
+            shown: HashSet::new(),
+            drawing: HashMap::new(),
             previous_focus,
         });
         // 잠금 표면이 생길 때까지는 아무도 키를 받지 않는다. 조합하던 글자는 다른 포커스 이동처럼 앱에 확정한다
@@ -350,7 +358,7 @@ impl BuntState {
             return;
         };
         tracing::info!("unlocked the screen after {:?}", locked.since.elapsed());
-        self.session_lock.release_sleep = false;
+        self.session_lock.release_sleep = None;
         if let Some(token) = self.session_lock.client.restart.take() {
             self.loop_handle.remove(token);
         }
@@ -503,13 +511,19 @@ impl BuntState {
     }
 
     /// 화면 하나를 그린 뒤 (udev.rs의 render_output). 잠긴 장면을 모든 화면에 낸 뒤에야 잠금 화면에 잠겼다고
-    /// 알리고(locked) 잠자기를 늦추던 logind 잠금을 놓는다. 그 전에는 잠그기 전의 화면이 남아 있을 수 있다
+    /// 알린다(locked). 그 전에는 잠그기 전의 화면이 남아 있을 수 있다. 잠자기를 늦추던 logind 잠금은 잠금 화면까지
+    /// 모든 화면에 낸 뒤에 놓는다
     pub fn lock_frame_done(&mut self, output: &Output, queued: bool) {
         let Some(locked) = self.session_lock.locked.as_mut() else {
             return;
         };
         let name = output.name();
-        if locked.drawing.remove(&name) && queued {
+        if let Some(with_lock_screen) = locked.drawing.remove(&name)
+            && queued
+        {
+            if with_lock_screen {
+                locked.shown.insert(name.clone());
+            }
             locked.blanked.insert(name);
         }
         self.confirm_lock_if_blanked();
@@ -528,7 +542,14 @@ impl BuntState {
             locked.confirmed = true;
             tracing::info!("the lock screen holds the screen");
         }
-        if std::mem::take(&mut self.session_lock.release_sleep) {
+        // 잠금 화면이 모든 화면에 보인 뒤에 잠든다. 잠금 화면이 뜨는 도중에 잠들면 그 프로세스가 언 채로 있다가 깬
+        // 뒤에야 마저 떠서, 깬 화면이 한동안 검고 얼굴 확인도 늦는다(TB375FC, 2026-11-30)
+        let shown = locked.confirmed && outputs.iter().all(|name| locked.shown.contains(name));
+        if shown && let Some(asked) = self.session_lock.release_sleep.take() {
+            tracing::info!(
+                "the lock screen is shown {:?} after the sleep request; letting the system sleep",
+                asked.elapsed()
+            );
             self.session.release_sleep_inhibitor();
         }
     }

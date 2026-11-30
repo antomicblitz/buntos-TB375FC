@@ -11,7 +11,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-# 가짜 백엔드의 시간표
+# 가짜 백엔드의 시간표, 잠들기 전 카메라가 꺼지기를 기다리는 시계
 async-io = "2"
 # 막히는 PAM 호출을 따로 도는 스레드에서 부른다
 blocking = "1"

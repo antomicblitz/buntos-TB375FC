@@ -21,8 +21,10 @@ mod verify;
 use std::{
     path::{Path, PathBuf},
     process::Command,
+    time::{Duration, Instant},
 };
 
+use async_io::Timer;
 use futures_lite::StreamExt;
 use serde::Deserialize;
 
@@ -34,6 +36,11 @@ const CONFIG: &str = "/etc/buntos/face.toml";
 const STATE_DIR: &str = "/var/lib/buntos-face";
 /// 가짜 백엔드의 다음 결과를 정하는 파일 (e2e가 쓴다. systemd의 RuntimeDirectory)
 pub const FAKE_SCRIPT: &str = "/run/buntos-faced/fake.toml";
+pub const LOGIN1: &str = "org.freedesktop.login1";
+pub const LOGIN1_PATH: &str = "/org/freedesktop/login1";
+pub const LOGIN1_MANAGER: &str = "org.freedesktop.login1.Manager";
+/// 잠자기 직전 카메라가 꺼지기를 기다리는 가장 긴 시간 (엔진은 1초 안에 끝나거나 죽는다. logind의 기본 상한은 5초)
+const SLEEP_WAIT: Duration = Duration::from_secs(2);
 
 /// `/etc/buntos/face.toml`. 모두 없어도 된다
 #[derive(Debug, Default, Deserialize)]
@@ -159,6 +166,19 @@ async fn run(backend: Backend) -> zbus::Result<()> {
         .serve_at(OBJECT_PATH, face)?
         .build()
         .await?;
+    // 잠들기 전에 카메라를 끈다
+    let sleep_connection = connection.clone();
+    connection
+        .executor()
+        .spawn(
+            async move {
+                if let Err(err) = watch_sleep(sleep_connection).await {
+                    eprintln!("buntos-faced: cannot follow sleep: {err}");
+                }
+            },
+            "sleep",
+        )
+        .detach();
     // 일을 시작한 프로세스가 버스를 떠나면 그 일을 그만둔다
     let bus = zbus::fdo::DBusProxy::new(&connection).await?;
     let mut changes = bus.receive_name_owner_changed().await?;
@@ -178,4 +198,68 @@ async fn run(backend: Backend) -> zbus::Result<()> {
         }
     }
     Ok(())
+}
+
+/// logind의 잠자기를 따른다. 잠자기를 잠깐 늦추는 잠금(delay)을 쥐고 있다가, 잠들기 직전(PrepareForSleep(true))에
+/// 카메라를 쓰는 일을 모두 그만두게 하고 카메라가 꺼진 뒤에 놓는다. 깨면(false) 다시 쥔다
+async fn watch_sleep(connection: zbus::Connection) -> zbus::Result<()> {
+    let manager = zbus::Proxy::new(&connection, LOGIN1, LOGIN1_PATH, LOGIN1_MANAGER).await?;
+    let mut signals = manager.receive_signal("PrepareForSleep").await?;
+    // 잠드는 도중에 떴으면(잠금 화면이 불러 깨웠다) 깰 때까지 잡지 않는다. 지금 잡으면 이미 보낸 PrepareForSleep(true)를
+    // 받지 못한 이 서비스를 logind가 기다린다
+    let face = connection
+        .object_server()
+        .interface::<_, api::Face>(OBJECT_PATH)
+        .await?;
+    let sleeping = face.get().await.check_sleep(&connection).await;
+    let mut inhibitor = if sleeping {
+        eprintln!("buntos-faced: started while the system goes to sleep");
+        None
+    } else {
+        take_sleep_inhibitor(&manager).await
+    };
+    while let Some(message) = signals.next().await {
+        let Ok(sleeping) = message.body().deserialize::<bool>() else {
+            continue;
+        };
+        face.get().await.prepare_for_sleep(sleeping);
+        if sleeping {
+            let deadline = Instant::now() + SLEEP_WAIT;
+            while !face.get().await.camera_free() && Instant::now() < deadline {
+                Timer::after(Duration::from_millis(50)).await;
+            }
+            if !face.get().await.camera_free() {
+                eprintln!("buntos-faced: the camera is still on as the system goes to sleep");
+            }
+        }
+        if sleeping {
+            inhibitor = None;
+        } else if inhibitor.is_none() {
+            inhibitor = take_sleep_inhibitor(&manager).await;
+        }
+    }
+    drop(inhibitor);
+    Ok(())
+}
+
+/// 잠자기를 늦추는 잠금. 파일을 닫으면 놓인다
+async fn take_sleep_inhibitor(manager: &zbus::Proxy<'_>) -> Option<zbus::zvariant::OwnedFd> {
+    let reply = manager
+        .call(
+            "Inhibit",
+            &(
+                "sleep",
+                "buntOS face service",
+                "turn the camera off before sleeping",
+                "delay",
+            ),
+        )
+        .await;
+    match reply {
+        Ok(fd) => Some(fd),
+        Err(err) => {
+            eprintln!("buntos-faced: cannot delay sleep: {err}");
+            None
+        }
+    }
 }
