@@ -95,6 +95,7 @@
 
 | 신호 | 뜻 |
 |---|---|
+| `EnrollPreview(s session, u width, u height, ay rgb)` | 등록하는 동안의 카메라 미리 보기(카메라 백엔드만). 얼굴을 가운데에 둔 RGB(한 줄에 `width` × 3바이트, 256×256, 초당 15장까지)이고, 카메라가 거울이 아니면 거울처럼 좌우를 뒤집었다. 등록을 시작한 프로세스에만 가고 저장하지 않는다 |
 | `EnrollStatus(s session, s step, d progress, s hint, d yaw, d pitch)` | `step`: `position`, `front`, `turn1`, `pause`, `turn2`, `done`, `failed`, `cancelled`. `hint`: `ok`, `no-face`, `closer`, `farther`, `dark`, `multiple`. `progress`는 고개 돌리기의 채운 몫(0~1), `yaw`·`pitch`는 고개 방향(도) |
 | `VerifyStatus(s session, s state, s detail, d seconds)` | `state`: `scanning`, `match`, `no-match`, `dark`, `cancelled`, `password-required`. `detail`은 `match`면 맞은 모습의 `id`, `password-required`면 까닭(`boot`, `timeout`, `failures`)이다. `seconds`는 시작부터 결정까지 걸린 초 |
 | `RequestStatus(s session, s purpose, s state)` | `WatchRequests`를 부른 셸에 보낸다. `state`는 `VerifyStatus`와 같다 |

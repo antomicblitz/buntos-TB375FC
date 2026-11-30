@@ -171,6 +171,21 @@ impl Reporter {
             .await;
     }
 
+    /// 등록 원의 미리 보기 (RGB, 한 줄에 width × 3바이트). 등록을 시작한 프로세스에만 간다
+    pub(crate) async fn preview(&self, width: u32, height: u32, rgb: &[u8]) {
+        let body = (self.session.as_str(), width, height, rgb);
+        let _ = self
+            .connection
+            .emit_signal(
+                Some(self.owner.as_str()),
+                OBJECT_PATH,
+                INTERFACE,
+                "EnrollPreview",
+                &body,
+            )
+            .await;
+    }
+
     pub(crate) async fn verify(&self, state: &str, detail: &str, seconds: f64) {
         let body = (self.session.as_str(), state, detail, seconds);
         let _ = self

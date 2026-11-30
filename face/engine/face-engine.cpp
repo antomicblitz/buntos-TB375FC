@@ -12,8 +12,9 @@
 //   stream --models DIR [...]   카메라를 켜고 프레임마다 가장 큰 얼굴 하나의 자리, 고개 방향, 특징을 낸다
 //   selftest --models DIR       모델을 읽고 지어낸 입력으로 두 단계를 돌린다(카메라를 쓰지 않는다)
 //
-// 표준 출력은 서비스와의 통로라 한 줄에 JSON 사건 하나만 낸다. 다른 알림은 표준 오류로 낸다. 표준 입력으로 run(프레임을
-// 본다), idle(프레임을 버리기만 한다), stop을 받는다. 입력이 닫히면 멈춘다.
+// 표준 출력은 서비스와의 통로라 한 줄에 JSON 사건 하나만 낸다(미리 보기 사건만 그 줄 바로 뒤에 화소를 붙인다). 다른
+// 알림은 표준 오류로 낸다. 표준 입력으로 run(프레임을 본다), idle(얼굴 찾기를 쉰다), preview on [flip], preview off,
+// stop을 받는다. 입력이 닫히면 멈춘다.
 //
 // 1단계 시험 도구(face/probe)의 카메라와 모델 코드를 바탕으로 했다. 어두운 프레임을 재는 방식(밝기에서 가장 어두운
 // 1/8에 든 화소의 비율)은 Howdy(MIT)의 생각을 따랐다.
@@ -62,8 +63,14 @@ constexpr int kFeatureDim = 128;
 constexpr double kFrameTimeoutMs = 3000;
 
 std::atomic<bool> g_stop{false};
-// 참이면 프레임을 받는 대로 버린다(등록의 쉼). 카메라는 켠 채로 둔다
+// 참이면 얼굴을 찾지 않는다(등록의 쉼). 카메라는 켠 채로 두고, 미리 보기를 켰으면 그것만 낸다
 std::atomic<bool> g_idle{false};
+// 등록하는 동안 등록 원에 보일 미리 보기를 낸다. flip이면 거울처럼 좌우를 뒤집는다
+std::atomic<bool> g_preview{false};
+std::atomic<bool> g_preview_flip{false};
+// 미리 보기의 한 변(화소)과 가장 짧은 간격(ms, 초당 15장)
+constexpr int kPreviewSize = 256;
+constexpr double kPreviewEveryMs = 66;
 Clock::time_point g_t0;
 
 double ms_since(Clock::time_point t)
@@ -770,10 +777,81 @@ public:
 		return other;
 	}
 
+	// 지금 보는 방향 (얼굴을 찾지 않는 동안 미리 보기를 돌린다)
+	int current() const { return fixed_ >= 0 ? fixed_ : preferred_; }
+
 private:
 	int fixed_;
 	int preferred_ = 0;
 	int next_ = 0;
+};
+
+// 등록 원에 보일 미리 보기: 얼굴을 가운데에 둔 정사각형을 줄인 RGB. 얼굴이 움직여도 화면이 튀지 않게 자리와 크기를
+// 천천히 따라간다. 얼굴을 찾기 전에는 프레임의 가운데다. 화소는 서비스에만 가고 어디에도 남기지 않는다
+class Preview
+{
+public:
+	void follow(const cv::Mat &faces, int i, const cv::Size &size)
+	{
+		const double w = faces.at<float>(i, 2), h = faces.at<float>(i, 3);
+		const double cx = faces.at<float>(i, 0) + w / 2, cy = faces.at<float>(i, 1) + h / 2;
+		const double shortest = std::min(size.width, size.height);
+		// 머리와 어깨 위쪽이 원에 들어오게 얼굴 너비의 두 배 남짓
+		const double side = std::clamp(2.2 * w, 0.45 * shortest, shortest);
+		if (!have_) {
+			cx_ = cx;
+			cy_ = cy;
+			side_ = side;
+			have_ = true;
+			return;
+		}
+		constexpr double kFollow = 0.35;
+		cx_ += kFollow * (cx - cx_);
+		cy_ += kFollow * (cy - cy_);
+		side_ += kFollow * (side - side_);
+	}
+
+	bool due() const { return g_preview && (!sent_ || ms_since(last_) >= kPreviewEveryMs); }
+
+	// 한 줄 머리 뒤에 화소(RGB, 한 줄에 kPreviewSize × 3바이트)를 붙여 낸다
+	void emit(const cv::Mat &image, unsigned int seq)
+	{
+		const double shortest = std::min(image.cols, image.rows);
+		const double side = have_ ? std::min(side_, shortest) : shortest;
+		double cx = have_ ? cx_ : image.cols / 2.0, cy = have_ ? cy_ : image.rows / 2.0;
+		cx = std::clamp(cx, side / 2, image.cols - side / 2);
+		cy = std::clamp(cy, side / 2, image.rows - side / 2);
+		const cv::Rect crop(static_cast<int>(std::lround(cx - side / 2)), static_cast<int>(std::lround(cy - side / 2)),
+				    static_cast<int>(std::lround(side)), static_cast<int>(std::lround(side)));
+		const cv::Rect inside = crop & cv::Rect(0, 0, image.cols, image.rows);
+		if (inside.empty())
+			return;
+		cv::Mat square, rgb;
+		cv::resize(image(inside), square, cv::Size(kPreviewSize, kPreviewSize), 0, 0, cv::INTER_AREA);
+		if (g_preview_flip)
+			cv::flip(square, square, 1);
+		cv::cvtColor(square, rgb, cv::COLOR_BGR2RGB);
+		const size_t bytes = rgb.total() * rgb.elemSize();
+		if (g_stop)
+			return;
+		// 머리 줄을 냈으면 화소도 반드시 낸다(서비스는 머리 줄 뒤에서 화소를 읽는다)
+		Json("preview")
+			.integer("seq", seq)
+			.integer("width", kPreviewSize)
+			.integer("height", kPreviewSize)
+			.integer("bytes", static_cast<long long>(bytes))
+			.emit();
+		if (fwrite(rgb.data, 1, bytes, stdout) != bytes || fflush(stdout))
+			g_stop = true;
+		sent_ = true;
+		last_ = Clock::now();
+	}
+
+private:
+	bool have_ = false;
+	bool sent_ = false;
+	double cx_ = 0, cy_ = 0, side_ = 0;
+	Clock::time_point last_;
 };
 
 std::string face_json(const cv::Mat &faces, int i, const cv::Size &size)
@@ -820,12 +898,18 @@ void read_commands()
 					line += buf[i];
 				continue;
 			}
-			if (line == "idle")
+			if (line == "idle") {
 				g_idle = true;
-			else if (line == "run")
+			} else if (line == "run") {
 				g_idle = false;
-			else if (line == "stop")
+			} else if (line == "preview on" || line == "preview on flip") {
+				g_preview_flip = line == "preview on flip";
+				g_preview = true;
+			} else if (line == "preview off") {
+				g_preview = false;
+			} else if (line == "stop") {
 				g_stop = true;
+			}
 			line.clear();
 		}
 	}
@@ -837,6 +921,7 @@ int run(const Options &o, Source &s, Models &m)
 	unsigned int frames = 0, skipped = 0, errors = 0;
 	auto last = Clock::now();
 	Rotator rotator(o.rotate);
+	Preview preview;
 	int rc = 0;
 	while (!g_stop) {
 		libcamera::Request *r = s.newest(200, skipped);
@@ -858,7 +943,7 @@ int run(const Options &o, Source &s, Models &m)
 			s.requeue(r);
 			continue;
 		}
-		if (g_idle) {
+		if (g_idle && !preview.due()) {
 			s.requeue(r);
 			continue;
 		}
@@ -868,6 +953,11 @@ int run(const Options &o, Source &s, Models &m)
 			prepare(planes, s, o, f);
 			s.end_read(b);
 			s.requeue(r);
+			if (g_idle) {
+				// 얼굴을 찾지 않고 미리 보기만 낸다 (마지막으로 본 얼굴의 자리)
+				preview.emit(rotated(f.small, rotator.current()), md.sequence);
+				continue;
+			}
 			frames++;
 
 			cv::Mat image, faces;
@@ -880,8 +970,11 @@ int run(const Options &o, Source &s, Models &m)
 				j.raw("face", face_json(faces, i, image.size()));
 				if (faces.at<float>(i, 2) >= static_cast<float>(o.min_face))
 					j.raw("feature", feature_json(m.feature(image, faces.row(i))));
+				preview.follow(faces, i, image.size());
 			}
 			j.emit();
+			if (preview.due())
+				preview.emit(image, md.sequence);
 		} catch (const cv::Exception &e) {
 			error("engine", e.what());
 			rc = 1;

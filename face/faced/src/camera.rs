@@ -3,7 +3,8 @@
 
 //! 카메라 백엔드의 엔진 프로세스 (face/engine, buntos-face-engine). 엔진은 libcamera로 프레임을 받아 프레임마다 가장 큰
 //! 얼굴 하나의 자리, 고개 방향의 재료, 특징을 JSON 한 줄로 낸다(face/engine/README.md). 견주기와 규칙은 이 서비스가
-//! 한다(verify.rs, enroll.rs). 엔진은 등록한 얼굴을 모른다.
+//! 한다(verify.rs, enroll.rs). 엔진은 등록한 얼굴을 모른다. 등록하는 동안에는 등록 원에 보일 작은 미리 보기도 낸다
+//! (미리 보기 줄 바로 뒤에 RGB 화소가 붙는다).
 //!
 //! 일이 끝나거나 그만두면 엔진에 stop을 보내고 표준 입력을 닫는다. 1초 안에 끝나지 않으면 죽인다. 이 서비스가 죽어도
 //! 표준 입력이 닫혀 엔진이 멈춘다.
@@ -32,6 +33,8 @@ const MODEL_FILES: [&str; 2] = [
 const PROBE_LIMIT: Duration = Duration::from_secs(3);
 /// stop을 보낸 뒤 엔진이 카메라를 끄고 끝나기를 기다리는 시간
 const STOP_GRACE: Duration = Duration::from_secs(1);
+/// 미리 보기 한 장의 상한 (엔진은 256×256 RGB, 192 KiB를 낸다)
+const PREVIEW_LIMIT: usize = 4 << 20;
 
 /// 엔진을 띄우고 결과를 판단하는 방법 (main.rs가 /etc/buntos/face.toml에서 읽는다)
 #[derive(Clone, Debug)]
@@ -128,6 +131,13 @@ pub struct Line {
     pub start_ms: f64,
     pub models_ms: f64,
     pub warm_ms: f64,
+    // preview: 줄 뒤에 붙은 RGB 화소의 크기
+    pub width: u32,
+    pub height: u32,
+    pub bytes: usize,
+    /// 미리 보기의 화소 (줄 뒤에서 읽는다)
+    #[serde(skip)]
+    pub pixels: Option<Vec<u8>>,
 }
 
 /// 프레임에서 가장 큰 얼굴. 자리와 크기는 얼굴 찾기에 넣은 프레임에 대한 몫이다
@@ -285,17 +295,38 @@ impl Engine {
         let reader = thread::Builder::new()
             .name("face-engine".into())
             .spawn(move || {
-                for line in BufReader::new(stdout).lines() {
-                    let Ok(line) = line else {
-                        break;
-                    };
-                    match serde_json::from_str::<Line>(&line) {
-                        Ok(line) => {
-                            if sender.send_blocking(line).is_err() {
-                                break;
-                            }
+                let mut stdout = BufReader::new(stdout);
+                let mut text = String::new();
+                loop {
+                    text.clear();
+                    match stdout.read_line(&mut text) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let mut line = match serde_json::from_str::<Line>(&text) {
+                        Ok(line) => line,
+                        Err(err) => {
+                            eprintln!("buntos-faced: unexpected engine output: {err}");
+                            continue;
                         }
-                        Err(err) => eprintln!("buntos-faced: unexpected engine output: {err}"),
+                    };
+                    if line.event == "preview" {
+                        // 화소가 줄 바로 뒤에 온다. 크기가 이상하면 더 읽을 수 없다
+                        if line.bytes == 0
+                            || line.bytes > PREVIEW_LIMIT
+                            || line.bytes != line.width as usize * line.height as usize * 3
+                        {
+                            eprintln!("buntos-faced: bad preview size from the engine");
+                            break;
+                        }
+                        let mut pixels = vec![0; line.bytes];
+                        if stdout.read_exact(&mut pixels).is_err() {
+                            break;
+                        }
+                        line.pixels = Some(pixels);
+                    }
+                    if sender.send_blocking(line).is_err() {
+                        break;
                     }
                 }
             });
@@ -328,9 +359,18 @@ impl Engine {
         .await
     }
 
-    /// 참이면 프레임을 버리기만 하게 한다(등록의 쉼). 카메라는 켠 채로 둔다
+    /// 참이면 얼굴을 찾지 않게 한다(등록의 쉼). 카메라는 켠 채로 두고 미리 보기는 계속 낸다
     pub fn idle(&mut self, idle: bool) {
         self.send(if idle { "idle" } else { "run" });
+    }
+
+    /// 등록 원에 보일 미리 보기를 내게 한다. `flip`이면 거울처럼 좌우를 뒤집는다
+    pub fn preview(&mut self, flip: bool) {
+        self.send(if flip {
+            "preview on flip"
+        } else {
+            "preview on"
+        });
     }
 
     fn send(&mut self, command: &str) {

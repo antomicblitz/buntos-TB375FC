@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// 원을 나눈 칸
-const SECTORS: usize = 24;
+pub const SECTORS: usize = 24;
 /// 정면에서 모으는 특징 (1단계 시험 도구와 같다)
 const FRONT_SAMPLES: usize = 5;
 /// 고개를 돌리는 동안 새로 채운 칸이 이만큼 쌓일 때마다 특징을 하나 모은다
@@ -136,6 +136,11 @@ impl Enroll {
     /// 고개를 돌리며 모은 특징의 수
     pub fn turn_samples(&self) -> usize {
         self.turns.len()
+    }
+
+    /// 이 바퀴에서 채운 칸의 수
+    pub fn covered(&self) -> usize {
+        self.covered.iter().filter(|covered| **covered).count()
     }
 
     fn enter(&mut self, step: Step, now: Instant) {

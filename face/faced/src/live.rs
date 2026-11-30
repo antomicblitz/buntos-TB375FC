@@ -4,8 +4,11 @@
 //! 카메라 백엔드의 일 (api.rs가 띄운다): 엔진(camera.rs)을 켜서 등록하고(enroll.rs) 확인한다(verify.rs). 일이 끝나면
 //! 결과를 먼저 알리고(잠금 화면이 바로 풀린다), 엔진을 끝내 카메라를 끈 뒤 돌아간다. 그 뒤에 api.rs가 카메라를 놓는다.
 //!
-//! 일마다 시스템 기록에 한 줄을 남긴다: 결과, 걸린 시간, 프레임 수, 가장 높은 유사도. 얼굴 특징과 프레임은 남기지
-//! 않는다.
+//! 일마다 시스템 기록에 한 줄을 남긴다: 결과, 걸린 시간, 프레임 수, 가장 높은 유사도. 고개를 돌리는 동안에는 1초에
+//! 한 줄씩 고개 방향과 채운 칸을 남긴다(고개 방향의 어림을 이 카메라에서 맞추려고). 얼굴 특징과 프레임은 남기지 않는다.
+//!
+//! 등록하는 동안 엔진이 낸 미리 보기(얼굴을 가운데에 둔 작은 RGB)는 등록을 시작한 프로세스에만 EnrollPreview로 보낸다.
+//! 카메라가 거울이 아니면 거울처럼 뒤집어 보이게 한다.
 
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -22,6 +25,8 @@ use crate::{
 
 /// 엔진의 줄을 기다리다가 그만둘지 보는 간격
 const TICK: Duration = Duration::from_millis(100);
+/// 고개를 돌리는 동안 기록을 남기는 간격
+const TURN_LOG_EVERY: Duration = Duration::from_secs(1);
 /// 확인에 쓰는 가장 긴 시간. 카메라를 켜는 시간(약 0.5초)을 포함한다
 const VERIFY_LIMIT: Duration = Duration::from_secs(5);
 
@@ -106,9 +111,12 @@ pub(crate) async fn enroll(job: &Job<'_>, id: String, resume: &async_channel::Re
         reporter.enroll("failed", 0.0, "ok", (0.0, 0.0)).await;
         return;
     };
+    // 사람이 보는 화면은 거울처럼 보여야 자연스럽다
+    engine.preview(!job.setup.mirror);
     let mut enroll = Enroll::new(job.setup.threshold, job.setup.mirror, Instant::now());
     let mut idle = false;
     let mut frames = 0u32;
+    let mut turn_logged = begun;
     // 끝난 단계 (Done, Failed), 또는 None이면 그만뒀다
     let end = loop {
         if job.cancelled() {
@@ -126,7 +134,24 @@ pub(crate) async fn enroll(job: &Job<'_>, id: String, resume: &async_channel::Re
                     continue;
                 }
                 frames += 1;
+                let face = line.face;
+                let step = enroll.step();
                 let status = enroll.frame(&Frame::from(*line), Instant::now());
+                if matches!(step, Step::Turn1 | Step::Turn2)
+                    && turn_logged.elapsed() >= TURN_LOG_EVERY
+                {
+                    turn_logged = Instant::now();
+                    let (r, s) = face.map_or((f64::NAN, f64::NAN), |face| (face.r, face.s));
+                    eprintln!(
+                        "buntos-faced: enroll {}: r {r:.3} s {s:.3}, yaw {:.0} pitch {:.0}, covered {}/{}, progress {:.2}",
+                        step.name(),
+                        status.yaw,
+                        status.pitch,
+                        enroll.covered(),
+                        crate::enroll::SECTORS,
+                        status.progress
+                    );
+                }
                 if matches!(status.step, Step::Done) {
                     break Some(Step::Done);
                 }
@@ -138,6 +163,11 @@ pub(crate) async fn enroll(job: &Job<'_>, id: String, resume: &async_channel::Re
                     }
                     Step::Failed => break Some(Step::Failed),
                     _ => {}
+                }
+            }
+            Next::Line(line) if line.event == "preview" => {
+                if let Some(pixels) = &line.pixels {
+                    reporter.preview(line.width, line.height, pixels).await;
                 }
             }
             Next::Line(line) if line.event == "error" => {
