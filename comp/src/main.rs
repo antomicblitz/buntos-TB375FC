@@ -16,6 +16,8 @@ mod config;
 mod cursor;
 mod dbus;
 mod dmabuf;
+/// 앱의 끌어 놓기 아이콘
+mod dnd;
 // 프레임이 떨어지면 GPU의 최소 클럭을 올린다
 mod frame_floor;
 mod gpu;

@@ -49,6 +49,14 @@ notifications-date-format = %b %-d
 
 dock-terminal = Terminal
 dock-apps = Apps
+# Shortcut menu of a Dock app icon (the macOS 26 Dock menu)
+dock-menu-options = Options
+dock-menu-keep = Keep in Dock
+dock-menu-remove = Remove from Dock
+dock-menu-open = Open
+dock-menu-quit = Quit
+# Shown above a kept app dragged out of the Dock. Letting go then removes it
+dock-remove = Remove
 launcher-search = Search Applications
 launcher-empty = No Matching Apps
 launcher-category-utilities = Utilities

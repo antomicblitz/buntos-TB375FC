@@ -1359,6 +1359,9 @@ impl BuntState {
         if let CursorImageStatus::Surface(cursor_surface) = &self.cursor_status {
             with_surfaces_surface_tree(cursor_surface, update);
         }
+        if let Some(icon) = &self.dnd_icon {
+            with_surfaces_surface_tree(&icon.surface, update);
+        }
     }
 
     /// 셸의 배경화면(Background 레이어)이나 창이 버퍼를 올렸는지, 또는 화면이 잠겼는지
@@ -1469,6 +1472,8 @@ impl BuntState {
         } else {
             Vec::new()
         };
+        // 끌기 아이콘의 자리 (dnd.rs). 아래에서 backend를 빌리기 전에 읽는다
+        let dnd_icon = self.dnd_icon_place();
 
         let UdevData {
             renderer,
@@ -1549,6 +1554,26 @@ impl BuntState {
                     }
                 }
             }
+        }
+        // 끌기 아이콘 (dnd.rs): 커서 바로 아래. 손가락으로 끌 때는 커서가 없어도 그린다
+        if let Some(icon) = dnd_icon
+            && output_geo.to_f64().contains(icon.point)
+        {
+            let location = (icon.top_left - output_geo.loc.to_f64())
+                .to_physical(scale)
+                .to_i32_round();
+            elements.extend(
+                render_elements_from_surface_tree(
+                    renderer,
+                    &icon.surface,
+                    location,
+                    scale,
+                    1.0,
+                    Kind::Unspecified,
+                )
+                .into_iter()
+                .map(OutputRenderElements::Surface),
+            );
         }
         // AI 대상 강조 테두리. 창과 막대를 모은 뒤 대상 창의 자리에 끼운다
         let highlight =
@@ -1760,6 +1785,15 @@ impl BuntState {
         if let CursorImageStatus::Surface(cursor_surface) = &self.cursor_status {
             send_frames_surface_tree(
                 cursor_surface,
+                &output,
+                elapsed,
+                HIDDEN_FRAME_INTERVAL,
+                surface_primary_scanout_output,
+            );
+        }
+        if let Some(icon) = &self.dnd_icon {
+            send_frames_surface_tree(
+                &icon.surface,
                 &output,
                 elapsed,
                 HIDDEN_FRAME_INTERVAL,

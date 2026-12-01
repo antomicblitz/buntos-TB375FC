@@ -8,10 +8,22 @@
 //! macOS의 Dock처럼 화면이 좁거나 앱이 많아 넘치면 아이콘을 줄여 화면 안에 둔다.
 //! 크기, 투명도, 실행 중 표시는 시스템 설정의 "데스크탑 및 Dock"을 따른다. 자동으로 숨고 아래쪽
 //! 가장자리에서 나오는 것은 컴포지터가 한다(comp/src/panels.rs).
+//!
+//! 구분선 앞의 앱(Dock에 유지한 앱)은 사람이 바꾼다(dock_pins.rs). macOS 26의 Dock처럼:
+//! - 앱 아이콘을 오른쪽 단추로 누르거나 길게 누르면 단축 메뉴가 아이콘 위에 뜬다(dock_menu.rs): 창들, 새 창,
+//!   옵션 ▸ Dock에 유지·Dock에서 제거, 종료·열기
+//! - 아이콘을 끌면 Dock 안의 놓을 자리에 빈칸이 벌어지고, 놓으면 그 자리에 고정한다(실행 중인 앱은 더하고 고정
+//!   앱은 옮긴다). 고정 앱을 Dock 밖으로 끌어 [`REMOVE_DELAY`] 머물면 "제거"가 뜨고, 그때 놓으면 Dock에서 뺀다
+//! - 손가락(iPadOS의 Dock): 그냥 밀어서는 끌리지 않는다(아래 가장자리에서 밀어 올리다 아이콘이 끌리지 않게).
+//!   길게 누르면 아이콘이 들리고, 그대로 움직이면 끌리고, 떼면 단축 메뉴가 뜬다
+//! - 마우스는 누른 채 움직이면 바로 끌리고, 누른 채 기다리면 메뉴가 떠 그대로 끌어다 항목에서 뗄 수 있다
+//! - 모든 앱 단추와 최소화한 창 칸에는 메뉴도 끌기도 없다
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
+    time::Duration,
 };
 
 use bunt_i18n::Translations;
@@ -21,11 +33,13 @@ use gtk4_layer_shell::{Edge, LayerShell};
 use crate::{
     apps, clip_input_to_child,
     config::{Builtin, Config, DockItem},
+    context_menu, dock_menu,
+    dock_pins::{self, Pin},
     launcher::{self, Launcher},
-    layer_window,
+    layer_window, menu_names,
     minimized::{self, Minimized},
     shell_settings,
-    toplevels::Toplevels,
+    toplevels::{Toplevel, Toplevels},
 };
 
 /// 셸 설정 키 (data/org.buntos.shell.gschema.xml)
@@ -34,6 +48,12 @@ const TRANSPARENCY_KEY: &str = "dock-transparency";
 const INDICATORS_KEY: &str = "dock-show-indicators";
 /// 설정 스키마가 없을 때(이미지 밖에서 실행하는 개발 환경)의 아이콘 크기
 const DEFAULT_ICON_SIZE: i32 = 48;
+/// 고정 앱을 Dock 밖에 이만큼 끌어 두면 "제거"가 뜨고, 그때 놓으면 Dock에서 뺀다 (macOS)
+const REMOVE_DELAY: Duration = Duration::from_millis(500);
+/// 끄는 아이콘 위 "제거" 자리의 높이. 늘 자리를 잡아 두어 뜰 때 아이콘이 움직이지 않는다 (style.css)
+const HINT_HEIGHT: i32 = 22;
+/// "제거"와 아이콘 사이
+const HINT_SPACING: i32 = 4;
 
 /// 앱을 실행한다. D-Bus로 활성화하는 앱이면 GIO가 D-Bus로 띄운다
 pub fn launch(info: &impl IsA<gio::AppInfo>, widget: &impl IsA<gtk::Widget>) {
@@ -93,42 +113,718 @@ const MIN_ICON_SIZE: i32 = 24;
 /// 최소화 칸의 자리가 정해지기를 기다리는 프레임 수. 넘으면 그때의 자리를 알린다
 const SLOT_FRAMES: u32 = 60;
 
-struct AppItem {
+/// 끄는 Dock 아이콘의 앱(.desktop 파일 ID). 셸 안에서만 오가는 형식이라 다른 앱은 받지 않는다
+#[derive(Debug)]
+struct DockDrag(String);
+
+/// 길게 누른 누르기. 떼어도 앱을 열지 않는다
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    /// 마우스: 누르는 동안 메뉴가 떴다
+    Pointer,
+    /// 손가락: 아이콘이 들렸다. 움직이면 끌고, 떼면 메뉴를 연다
+    Finger,
+}
+
+/// 앱 단추가 가리키는 앱. 단추의 처리기가 붙드는 것이라 위젯은 넣지 않는다(단추를 붙들면 칸을 다시 만들어도
+/// 옛 단추가 남는다). 처리기는 단추를 제스처에서 얻는다
+struct AppData {
     /// 이 앱의 창이 알리는 앱 ID들(apps.rs). 설치된 앱이 아니면 그 창의 앱 ID 하나다
     ids: Vec<String>,
+    /// 설치된 앱. 없으면 고정할 수 없다
+    info: Option<gio_unix::DesktopAppInfo>,
+    /// .desktop 파일 ID
+    desktop_id: Option<String>,
+    /// 설치되지 않은 앱이면 앞으로 가져올 창의 앱 ID
+    app_id: String,
+}
+
+/// Dock의 앱 단추 하나 (고정 칸이나 실행 중인 앱 칸)
+#[derive(Clone)]
+struct AppItem {
+    data: Rc<AppData>,
+    button: gtk::Button,
     dot: gtk::Box,
 }
 
-/// 앱 단추. 앱이 실행 중이면 그 창을 앞으로 가져오고, 아니면 실행한다
-fn app_button(
-    image: gtk::Image,
-    name: &str,
-    app_id: &str,
-    info: Option<gio_unix::DesktopAppInfo>,
-    toplevels: Option<&Toplevels>,
-) -> (gtk::Button, AppItem) {
-    let (content, dot) = app_button_content(&image);
-    let button = gtk::Button::builder()
-        .child(&content)
-        .tooltip_text(name)
-        .css_classes(["dock-item"])
-        .build();
-    let ids = match &info {
-        Some(info) => apps::window_ids(info),
-        None => vec![app_id.to_owned()],
-    };
-    let (target, toplevels) = (app_id.to_owned(), toplevels.cloned());
-    button.connect_clicked(move |button| match &info {
-        Some(info) => activate_or_launch(info, toplevels.as_ref(), button),
-        // .desktop 파일이 없는 실행 중인 앱: 창만 앞으로 가져온다
-        None => {
-            if let Some(toplevels) = &toplevels {
-                toplevels.activate_app(&target);
+/// 고정 칸에 보이는 것
+struct Shown {
+    pin: Pin,
+    widget: gtk::Widget,
+    /// 앱 칸이면 그 단추 (모든 앱 단추는 없다)
+    app: Option<AppItem>,
+}
+
+/// 끄는 중인 아이콘
+struct DragState {
+    id: String,
+    /// 고정 칸에서 끌었으면 그 단추. 끄는 동안 숨기고 빈칸이 대신 다닌다. 그런 앱만 밖에 놓아 뺄 수 있다
+    source: Option<gtk::Widget>,
+    /// Dock 밖에 [`REMOVE_DELAY`] 머물러 놓으면 Dock에서 뺄 차례다
+    armed: bool,
+    timer: Option<glib::SourceId>,
+    /// 끄는 아이콘 위의 "제거"
+    hint: gtk::Label,
+}
+
+struct Inner {
+    dock: gtk::Box,
+    pinned_box: gtk::Box,
+    separator: gtk::Separator,
+    running: gtk::Box,
+    /// 끌어 놓을 자리에 벌어지는 빈칸
+    gap: gtk::Box,
+    tr: Rc<Translations>,
+    launcher: Launcher,
+    toplevels: Option<Toplevels>,
+    settings: Option<gio::Settings>,
+    defaults: Vec<Pin>,
+    /// shell.toml이 앱에 붙인 이름 (.desktop 파일 ID → Fluent 메시지 ID)
+    labels: HashMap<String, String>,
+    apps_label: String,
+    icon_size: Rc<Cell<i32>>,
+    pins: RefCell<Vec<Pin>>,
+    shown: RefCell<Vec<Shown>>,
+    /// 구분선 뒤에 놓인 실행 중인 앱. None이면 다음에 반드시 다시 늘어놓는다
+    extra: RefCell<Option<Vec<String>>>,
+    fit: RefCell<Option<Rc<dyn Fn()>>>,
+    drag: RefCell<Option<DragState>>,
+    menu: RefCell<Option<gtk::PopoverMenu>>,
+    menu_press: RefCell<Option<context_menu::OpeningPress>>,
+    rebuild_pending: Cell<bool>,
+}
+
+#[derive(Clone)]
+struct Dock(Rc<Inner>);
+
+/// 누른 장치가 터치 화면인지
+fn by_finger(gesture: &impl IsA<gtk::Gesture>) -> bool {
+    gesture
+        .device()
+        .is_some_and(|device| device.source() == gdk::InputSource::Touchscreen)
+}
+
+impl Dock {
+    fn fit(&self) {
+        let fit = self.0.fit.borrow().clone();
+        if let Some(fit) = fit {
+            fit();
+        }
+    }
+
+    /// 지금 아이콘 크기 (화면에 맞춰 줄였으면 줄인 크기)
+    fn shown_icon_size(&self) -> i32 {
+        let mut parts = DockParts::default();
+        parts.collect(self.0.dock.upcast_ref());
+        parts
+            .icons
+            .first()
+            .map_or(self.0.icon_size.get(), gtk::Image::pixel_size)
+    }
+
+    /// 고정 칸을 목록대로 다시 만든다
+    fn rebuild_pins(&self) {
+        let inner = &self.0;
+        inner.rebuild_pending.set(false);
+        self.hide_gap();
+        while let Some(child) = inner.pinned_box.first_child() {
+            inner.pinned_box.remove(&child);
+        }
+        let mut shown = Vec::new();
+        for pin in inner.pins.borrow().iter() {
+            match pin {
+                Pin::Apps => {
+                    let button = launcher::dock_button(
+                        &inner.launcher,
+                        &inner.tr.get(&inner.apps_label),
+                        inner.icon_size.get(),
+                    );
+                    inner.pinned_box.append(&button);
+                    shown.push(Shown {
+                        pin: pin.clone(),
+                        widget: button.upcast(),
+                        app: None,
+                    });
+                }
+                Pin::App(id) => {
+                    let Some(info) = gio_unix::DesktopAppInfo::new(id) else {
+                        eprintln!("bunt-shell: {id} is not installed; skipping it");
+                        continue;
+                    };
+                    let name = match inner.labels.get(id) {
+                        Some(label) => inner.tr.get(label),
+                        None => info.name().into(),
+                    };
+                    let item = self.app_item(Some(info), &name, apps::stem(id));
+                    inner.pinned_box.append(&item.button);
+                    shown.push(Shown {
+                        pin: pin.clone(),
+                        widget: item.button.clone().upcast(),
+                        app: Some(item),
+                    });
+                }
             }
         }
-    });
-    let item = AppItem { ids, dot };
-    (button, item)
+        inner.shown.replace(shown);
+        // 고정 칸이 바뀌면 구분선 뒤의 앱도 바뀐다 (고정한 앱은 빠지고 뺀 앱은 들어온다)
+        inner.extra.replace(None);
+        self.refresh();
+        self.fit();
+    }
+
+    /// 다음 차례에 고정 칸을 다시 만든다. 메뉴 항목이나 끌어 놓기의 처리기 안에서 그 단추를 지우지 않게 한다
+    fn schedule_rebuild(&self) {
+        if self.0.rebuild_pending.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(&self.0);
+        glib::idle_add_local_once(move || {
+            if let Some(inner) = weak.upgrade() {
+                Dock(inner).rebuild_pins();
+            }
+        });
+    }
+
+    /// 실행 중 표시 점과 구분선 뒤의 실행 중인 앱을 창 목록에 맞춘다
+    fn refresh(&self) {
+        let inner = &self.0;
+        let Some(toplevels) = &inner.toplevels else {
+            return;
+        };
+        let open = toplevels.list();
+        let pinned_ids: Vec<Vec<String>> = inner
+            .shown
+            .borrow()
+            .iter()
+            .filter_map(|shown| shown.app.as_ref())
+            .map(|app| {
+                let on = open
+                    .iter()
+                    .any(|toplevel| apps::same_app(&app.data.ids, &toplevel.app_id));
+                app.dot.set_opacity(if on { 1.0 } else { 0.0 });
+                app.data.ids.clone()
+            })
+            .collect();
+        let mut extra: Vec<String> = Vec::new();
+        for toplevel in open {
+            let id = toplevel.app_id;
+            if !id.is_empty()
+                && !pinned_ids.iter().any(|ids| apps::same_app(ids, &id))
+                && !extra.contains(&id)
+            {
+                extra.push(id);
+            }
+        }
+        // 창 제목만 바뀌는 것처럼 목록이 같으면 단추를 다시 만들지 않는다
+        if inner.extra.borrow().as_ref() == Some(&extra) {
+            return;
+        }
+        while let Some(child) = inner.running.first_child() {
+            inner.running.remove(&child);
+        }
+        for app_id in &extra {
+            let info = apps::for_window(app_id);
+            let name = info
+                .as_ref()
+                .map(|info| info.name().to_string())
+                .unwrap_or_else(|| app_id.clone());
+            let item = self.app_item(info, &name, app_id);
+            item.dot.set_opacity(1.0);
+            inner.running.append(&item.button);
+        }
+        inner.separator.set_visible(!extra.is_empty());
+        inner.extra.replace(Some(extra));
+        // 실행 중인 앱이 늘거나 줄면 화면에 들도록 다시 맞춘다
+        self.fit();
+    }
+
+    /// 앱 단추: 누르면 실행 중인 앱의 창을 앞으로 가져오거나 실행하고, 오른쪽 단추나 길게 누르기로 단축 메뉴를 열고,
+    /// 끌어서 고정 칸에 놓는다
+    fn app_item(
+        &self,
+        info: Option<gio_unix::DesktopAppInfo>,
+        name: &str,
+        app_id: &str,
+    ) -> AppItem {
+        let image = app_image(info.as_ref(), self.0.icon_size.get());
+        let (content, dot) = app_button_content(&image);
+        let button = gtk::Button::builder()
+            .child(&content)
+            .tooltip_text(name)
+            .css_classes(["dock-item"])
+            .build();
+        let ids = match &info {
+            Some(info) => apps::window_ids(info),
+            None => vec![app_id.to_owned()],
+        };
+        let desktop_id = info.as_ref().and_then(|info| info.id()).map(String::from);
+        let data = Rc::new(AppData {
+            ids,
+            info,
+            desktop_id,
+            app_id: app_id.to_owned(),
+        });
+        let held: Rc<Cell<Option<Hold>>> = Rc::default();
+
+        // 새 누르기마다 길게 누른 표시를 지운다. 단추의 누르기 처리보다 먼저 본다
+        let press = gtk::GestureClick::builder()
+            .button(0)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let reset = held.clone();
+        press.connect_pressed(move |gesture, _, _, _| {
+            reset.set(None);
+            if let Some(button) = gesture.widget() {
+                button.remove_css_class("dock-lifted");
+            }
+        });
+        button.add_controller(press);
+
+        let (weak, clicked, hold) = (Rc::downgrade(&self.0), data.clone(), held.clone());
+        button.connect_clicked(move |button| {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let dock = Dock(inner);
+            match hold.take() {
+                // 메뉴는 누르는 동안 떴다. 그 누르기가 끝났다
+                Some(Hold::Pointer) => dock.menu_press_ended(),
+                // 들린 아이콘을 끌지 않고 뗐다: 메뉴를 연다
+                Some(Hold::Finger) => {
+                    button.remove_css_class("dock-lifted");
+                    dock.open_menu(&clicked, button);
+                    dock.menu_press_ended();
+                }
+                None => match &clicked.info {
+                    Some(info) => activate_or_launch(info, dock.0.toplevels.as_ref(), button),
+                    // .desktop 파일이 없는 실행 중인 앱: 창만 앞으로 가져온다
+                    None => {
+                        if let Some(toplevels) = &dock.0.toplevels {
+                            toplevels.activate_app(&clicked.app_id);
+                        }
+                    }
+                },
+            }
+        });
+
+        // 오른쪽 단추 (터치패드의 두 손가락 누르기도 같다)
+        let secondary = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_SECONDARY)
+            .build();
+        let (weak, menu_data) = (Rc::downgrade(&self.0), data.clone());
+        secondary.connect_pressed(move |gesture, _, _, _| {
+            gesture.set_state(gtk::EventSequenceState::Claimed);
+            let button = gesture.widget().and_downcast::<gtk::Button>();
+            if let (Some(inner), Some(button)) = (weak.upgrade(), button) {
+                Dock(inner).open_menu(&menu_data, &button);
+            }
+        });
+        // 메뉴를 연 누르기를 메뉴 밖(이 단추)에서 뗐다. 메뉴가 입력을 잡으면 짝을 잃은 떼기로 온다
+        let weak = Rc::downgrade(&self.0);
+        secondary.connect_released(move |_, _, _, _| {
+            if let Some(inner) = weak.upgrade() {
+                Dock(inner).menu_press_ended();
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
+        secondary.connect_unpaired_release(move |_, _, _, _, _| {
+            if let Some(inner) = weak.upgrade() {
+                Dock(inner).menu_press_ended();
+            }
+        });
+        button.add_controller(secondary);
+
+        // 길게 누르기: 마우스는 메뉴를 바로 열고(macOS), 손가락은 아이콘을 들어 끌 수 있게 한다(iPadOS)
+        let long_press = gtk::GestureLongPress::new();
+        let (weak, menu_data, hold) = (Rc::downgrade(&self.0), data.clone(), held.clone());
+        long_press.connect_pressed(move |gesture, _, _| {
+            let button = gesture.widget().and_downcast::<gtk::Button>();
+            let (Some(inner), Some(button)) = (weak.upgrade(), button) else {
+                return;
+            };
+            if by_finger(gesture) {
+                hold.set(Some(Hold::Finger));
+                button.add_css_class("dock-lifted");
+            } else {
+                hold.set(Some(Hold::Pointer));
+                Dock(inner).open_menu(&menu_data, &button);
+            }
+        });
+        button.add_controller(long_press);
+
+        // 끌기: 설치된 앱만 고정할 수 있다
+        if data.desktop_id.is_some() {
+            button.add_controller(self.drag_source(&data, &held));
+        }
+        AppItem { data, button, dot }
+    }
+
+    fn drag_source(&self, data: &Rc<AppData>, held: &Rc<Cell<Option<Hold>>>) -> gtk::DragSource {
+        let source = gtk::DragSource::new();
+        source.set_actions(gdk::DragAction::MOVE);
+        let (id, hold) = (data.desktop_id.clone(), held.clone());
+        source.connect_prepare(move |source, _, _| {
+            let id = id.clone()?;
+            // 손가락은 길게 눌러 든 아이콘만, 마우스는 메뉴가 뜨지 않은 누르기만 끈다
+            let allowed = matches!(
+                (by_finger(source), hold.get()),
+                (true, Some(Hold::Finger)) | (false, None)
+            );
+            if !allowed {
+                return None;
+            }
+            let value = glib::BoxedAnyObject::new(DockDrag(id)).to_value();
+            Some(gdk::ContentProvider::for_value(&value))
+        });
+        let (weak, dragged, hold) = (Rc::downgrade(&self.0), data.clone(), held.clone());
+        source.connect_drag_begin(move |source, drag| {
+            hold.set(None);
+            let button = source.widget().and_downcast::<gtk::Button>();
+            if let Some(button) = &button {
+                button.remove_css_class("dock-lifted");
+            }
+            if let (Some(inner), Some(button)) = (weak.upgrade(), button) {
+                Dock(inner).begin_drag(&dragged, &button, drag);
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
+        source.connect_drag_cancel(move |_, _, reason| {
+            weak.upgrade()
+                .is_some_and(|inner| Dock(inner).cancel_drag(reason))
+        });
+        let weak = Rc::downgrade(&self.0);
+        source.connect_drag_end(move |_, _, _| {
+            if let Some(inner) = weak.upgrade() {
+                Dock(inner).end_drag();
+            }
+        });
+        source
+    }
+
+    /// 앱 아이콘 위에 단축 메뉴를 연다
+    fn open_menu(&self, data: &AppData, button: &gtk::Button) {
+        let inner = &self.0;
+        if let Some(open) = inner.menu.take() {
+            open.popdown();
+        }
+        let windows: Vec<Toplevel> = inner
+            .toplevels
+            .as_ref()
+            .map(|toplevels| {
+                toplevels
+                    .list()
+                    .into_iter()
+                    .filter(|window| apps::same_app(&data.ids, &window.app_id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pinned = data
+            .desktop_id
+            .as_deref()
+            .is_some_and(|id| dock_pins::contains(&inner.pins.borrow(), id));
+        let target = dock_menu::Target {
+            info: data.info.clone(),
+            pinned,
+            windows,
+        };
+        let (weak, id) = (Rc::downgrade(&self.0), data.desktop_id.clone());
+        let keep = move |keep: bool| {
+            if let (Some(inner), Some(id)) = (weak.upgrade(), &id) {
+                Dock(inner).keep(id, keep);
+            }
+        };
+        // 실행할 때는 화면만 알면 된다. 단추를 붙들지 않는다(메뉴가 단추의 자식이다)
+        let (info, dock) = (data.info.clone(), inner.dock.clone());
+        let start = move || {
+            if let Some(info) = &info {
+                launch(info, &dock);
+            }
+        };
+        let requests = dock_menu::Requests {
+            keep: Box::new(keep),
+            launch: Box::new(start),
+        };
+        let (model, actions) =
+            dock_menu::build(&inner.tr, target, inner.toplevels.as_ref(), requests);
+        let popover = gtk::PopoverMenu::from_model(Some(&model));
+        popover.insert_action_group(dock_menu::ACTIONS, Some(&actions));
+        popover.set_parent(button);
+        // macOS처럼 아이콘 위에 화살표 없이 뜬다
+        popover.set_position(gtk::PositionType::Top);
+        popover.set_has_arrow(false);
+        menu_names::follow(&popover);
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || {
+                // 고정 칸을 다시 만들며 단추가 먼저 사라졌을 수 있다
+                if popover.parent().is_some() {
+                    popover.unparent();
+                }
+            });
+        });
+        let press = context_menu::popup(&popover);
+        inner.menu_press.replace(Some(press));
+        inner.menu.replace(Some(popover));
+    }
+
+    /// 메뉴를 연 누르기가 끝났다. 이제부터 메뉴는 보통처럼 눌린다 (context_menu.rs)
+    fn menu_press_ended(&self) {
+        if let Some(press) = self.0.menu_press.borrow().as_ref() {
+            press.ended();
+        }
+    }
+
+    /// 단축 메뉴의 Dock에 유지(true)·Dock에서 제거(false). 더하는 앱은 고정 칸 끝에 둔다
+    fn keep(&self, id: &str, keep: bool) {
+        let pins = self.0.pins.borrow().clone();
+        let changed = match keep {
+            true if dock_pins::contains(&pins, id) => return,
+            true => dock_pins::place(&pins, id, pins.len()),
+            false => dock_pins::remove(&pins, id),
+        };
+        self.set_pins(changed);
+    }
+
+    /// 고정 목록을 바꾸고 셸 설정에 적는다. 고정 칸은 다음 차례에 다시 만든다
+    fn set_pins(&self, pins: Vec<Pin>) {
+        if *self.0.pins.borrow() == pins {
+            return;
+        }
+        if let Some(settings) = &self.0.settings {
+            dock_pins::save(settings, &pins);
+        }
+        self.0.pins.replace(pins);
+        self.schedule_rebuild();
+    }
+
+    /// 셸 설정의 고정 목록이 바뀌었다 (이 셸이 적었거나 다른 곳에서 바꿨다)
+    fn reload_pins(&self, settings: &gio::Settings) {
+        let pins = dock_pins::load(Some(settings), &self.0.defaults);
+        if *self.0.pins.borrow() != pins {
+            self.0.pins.replace(pins);
+            self.schedule_rebuild();
+        }
+    }
+
+    fn begin_drag(&self, data: &AppData, button: &gtk::Button, drag: &gdk::Drag) {
+        let inner = &self.0;
+        // 손가락으로 든 뒤 끌었으면 떠 있던 메뉴를 닫는다
+        if let Some(menu) = inner.menu.take() {
+            menu.popdown();
+        }
+        let Some(id) = data.desktop_id.clone() else {
+            return;
+        };
+        let from_pinned = inner.shown.borrow().iter().any(|shown| shown.pin.is(&id));
+        let size = self.shown_icon_size();
+        let hint = gtk::Label::builder()
+            .label(inner.tr.get("dock-remove"))
+            .css_classes(["dock-remove-hint"])
+            .halign(gtk::Align::Center)
+            .valign(gtk::Align::Center)
+            .build();
+        hint.set_size_request(-1, HINT_HEIGHT);
+        hint.set_opacity(0.0);
+        let image = app_image(data.info.as_ref(), size);
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(HINT_SPACING)
+            .css_classes(["dock-drag"])
+            .build();
+        content.append(&hint);
+        content.append(&image);
+        if let Ok(icon) = gtk::DragIcon::for_drag(drag).downcast::<gtk::DragIcon>() {
+            icon.set_child(Some(&content));
+        }
+        // 손가락·포인터가 아이콘 가운데를 잡는다
+        let (_, width, _, _) = content.measure(gtk::Orientation::Horizontal, -1);
+        drag.set_hotspot(width / 2, HINT_HEIGHT + HINT_SPACING + size / 2);
+        let source = from_pinned.then(|| button.clone().upcast::<gtk::Widget>());
+        if let Some(source) = &source {
+            source.set_visible(false);
+        }
+        inner.drag.replace(Some(DragState {
+            id,
+            source,
+            armed: false,
+            timer: None,
+            hint,
+        }));
+    }
+
+    /// 끄는 아이콘이 Dock 위에 있다: "제거"를 거두고 놓을 자리에 빈칸을 벌린다
+    fn drag_over(&self, x: f64) {
+        {
+            let mut drag = self.0.drag.borrow_mut();
+            let Some(state) = drag.as_mut() else {
+                return;
+            };
+            if let Some(timer) = state.timer.take() {
+                timer.remove();
+            }
+            state.armed = false;
+            state.hint.set_opacity(0.0);
+        }
+        self.show_gap(self.gap_at(x));
+    }
+
+    /// 끄는 아이콘이 Dock 밖으로 나갔다. 고정 앱이면 잠시 뒤 "제거"를 띄운다
+    fn drag_left(&self) {
+        self.hide_gap();
+        let mut drag = self.0.drag.borrow_mut();
+        let Some(state) = drag.as_mut() else {
+            return;
+        };
+        if state.source.is_none() || state.timer.is_some() || state.armed {
+            return;
+        }
+        let weak = Rc::downgrade(&self.0);
+        state.timer = Some(glib::timeout_add_local_once(REMOVE_DELAY, move || {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            if let Some(state) = inner.drag.borrow_mut().as_mut() {
+                state.timer = None;
+                state.armed = true;
+                state.hint.set_opacity(1.0);
+            }
+        }));
+    }
+
+    /// Dock에 놓았다: 그 자리에 고정한다
+    fn dropped(&self, id: &str, x: f64) -> bool {
+        let gap = self.gap_at(x);
+        let shown: Vec<Pin> = self
+            .0
+            .shown
+            .borrow()
+            .iter()
+            .filter(|shown| !shown.pin.is(id))
+            .map(|shown| shown.pin.clone())
+            .collect();
+        let pins = self.0.pins.borrow().clone();
+        let index = dock_pins::index_for_gap(&pins, id, &shown, gap);
+        self.set_pins(dock_pins::place(&pins, id, index));
+        true
+    }
+
+    /// 아무 데도 놓지 못한 끌기. "제거"가 뜬 고정 앱이면 Dock에서 뺀다(true면 아이콘이 돌아가는 그림이 없다)
+    fn cancel_drag(&self, reason: gdk::DragCancelReason) -> bool {
+        let remove = match self.0.drag.borrow().as_ref() {
+            Some(state) if state.armed && state.source.is_some() => Some(state.id.clone()),
+            _ => None,
+        };
+        match remove {
+            Some(id) if reason == gdk::DragCancelReason::NoTarget => {
+                self.keep(&id, false);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn end_drag(&self) {
+        let Some(state) = self.0.drag.take() else {
+            return;
+        };
+        if let Some(timer) = state.timer {
+            timer.remove();
+        }
+        if let Some(source) = &state.source {
+            source.set_visible(true);
+        }
+        self.hide_gap();
+    }
+
+    /// 고정 칸(끄는 앱 빼고) 가운데 몇 번째 앞에 놓는지. 가운데가 `x`보다 왼쪽인 칸을 센다
+    fn gap_at(&self, x: f64) -> usize {
+        let inner = &self.0;
+        let dragged = inner.drag.borrow().as_ref().map(|state| state.id.clone());
+        inner
+            .shown
+            .borrow()
+            .iter()
+            .filter(|shown| !dragged.as_deref().is_some_and(|id| shown.pin.is(id)))
+            .filter_map(|shown| shown.widget.compute_bounds(&inner.dock))
+            .filter(|bounds| f64::from(bounds.x() + bounds.width() / 2.0) < x)
+            .count()
+    }
+
+    /// 고정 칸의 `gap`번째(끄는 앱 빼고) 앞에 빈칸을 둔다
+    fn show_gap(&self, gap: usize) {
+        let inner = &self.0;
+        let dragged = inner.drag.borrow().as_ref().map(|state| state.id.clone());
+        let before: Option<gtk::Widget> = match gap {
+            0 => None,
+            _ => inner
+                .shown
+                .borrow()
+                .iter()
+                .filter(|shown| !dragged.as_deref().is_some_and(|id| shown.pin.is(id)))
+                .nth(gap - 1)
+                .map(|shown| shown.widget.clone()),
+        };
+        let size = self.shown_icon_size();
+        inner.gap.set_size_request(size + ITEM_PADDING, -1);
+        if inner.gap.parent().is_none() {
+            inner.pinned_box.append(&inner.gap);
+        }
+        // 마지막 칸 뒤라면 끝에, 아니면 그 칸 뒤에
+        let after = before.or_else(|| match gap {
+            0 => None,
+            _ => inner.pinned_box.last_child(),
+        });
+        inner
+            .pinned_box
+            .reorder_child_after(&inner.gap, after.as_ref());
+    }
+
+    fn hide_gap(&self) {
+        let inner = &self.0;
+        if inner.gap.parent().is_some() {
+            inner.pinned_box.remove(&inner.gap);
+        }
+    }
+
+    /// Dock 전체가 끄는 아이콘을 받는다
+    fn accept_drops(&self) {
+        let target =
+            gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
+        let weak = Rc::downgrade(&self.0);
+        target.connect_enter(move |_, x, _| {
+            if let Some(inner) = weak.upgrade() {
+                Dock(inner).drag_over(x);
+            }
+            gdk::DragAction::MOVE
+        });
+        let weak = Rc::downgrade(&self.0);
+        target.connect_motion(move |_, x, _| {
+            if let Some(inner) = weak.upgrade() {
+                Dock(inner).drag_over(x);
+            }
+            gdk::DragAction::MOVE
+        });
+        let weak = Rc::downgrade(&self.0);
+        target.connect_leave(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Dock(inner).drag_left();
+            }
+        });
+        let weak = Rc::downgrade(&self.0);
+        target.connect_drop(move |_, value, x, _| {
+            let id = value.get::<glib::BoxedAnyObject>().ok().and_then(|object| {
+                object
+                    .try_borrow::<DockDrag>()
+                    .ok()
+                    .map(|drag| drag.0.clone())
+            });
+            match (weak.upgrade(), id) {
+                (Some(inner), Some(id)) => Dock(inner).dropped(&id, x),
+                _ => false,
+            }
+        });
+        self.0.dock.add_controller(target);
+    }
 }
 
 /// 최소화한 창 단추: 창 그림의 오른쪽 아래에 앱 아이콘을 얹는다(macOS). 누르면 그 창이 돌아온다.
@@ -295,7 +991,7 @@ fn app_image(info: Option<&gio_unix::DesktopAppInfo>, icon_size: i32) -> gtk::Im
 pub fn build(
     app: &gtk::Application,
     config: &Config,
-    tr: &Translations,
+    tr: &Rc<Translations>,
     toplevels: Option<&Toplevels>,
     launcher: &Launcher,
 ) -> gtk::ApplicationWindow {
@@ -319,46 +1015,18 @@ pub fn build(
     ));
     let dock = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
-        .spacing(6)
+        .spacing(ITEM_SPACING)
         .css_classes(["dock"])
         .build();
-    let mut pinned: Vec<AppItem> = Vec::new();
-    for item in &config.dock.items {
-        match item {
-            DockItem::Builtin {
-                builtin: Builtin::Apps,
-                label,
-            } => {
-                dock.append(&launcher::dock_button(
-                    launcher,
-                    &tr.get(label),
-                    icon_size.get(),
-                ));
-            }
-            DockItem::App { app, label } => {
-                let Some(info) = gio_unix::DesktopAppInfo::new(app) else {
-                    eprintln!("bunt-shell: {app} is not installed; skipping it");
-                    continue;
-                };
-                let name = match label {
-                    Some(id) => tr.get(id),
-                    None => info.name().into(),
-                };
-                let image = app_image(Some(&info), icon_size.get());
-                let (button, item) =
-                    app_button(image, &name, apps::stem(app), Some(info), toplevels);
-                dock.append(&button);
-                pinned.push(item);
-            }
-        }
-    }
-
+    // 고정 칸: Dock에 유지한 앱과 모든 앱 단추
+    let pinned_box = gtk::Box::builder().spacing(ITEM_SPACING).build();
     let separator = gtk::Separator::builder()
         .orientation(gtk::Orientation::Vertical)
         .css_classes(["dock-separator"])
         .visible(false)
         .build();
-    let running = gtk::Box::builder().spacing(6).build();
+    let running = gtk::Box::builder().spacing(ITEM_SPACING).build();
+    dock.append(&pinned_box);
     dock.append(&separator);
     dock.append(&running);
     // 최소화한 창: 오른쪽 끝, 구분선 뒤 (macOS Dock의 오른쪽 칸)
@@ -367,9 +1035,58 @@ pub fn build(
         .css_classes(["dock-separator"])
         .visible(false)
         .build();
-    let minimized_box = gtk::Box::builder().spacing(6).build();
+    let minimized_box = gtk::Box::builder().spacing(ITEM_SPACING).build();
     dock.append(&minimized_separator);
     dock.append(&minimized_box);
+
+    let defaults = dock_pins::defaults(&config.dock.items);
+    let mut labels = HashMap::new();
+    let mut apps_label = String::from("dock-apps");
+    for item in &config.dock.items {
+        match item {
+            DockItem::App {
+                app,
+                label: Some(label),
+            } => {
+                labels.insert(app.clone(), label.clone());
+            }
+            DockItem::Builtin {
+                builtin: Builtin::Apps,
+                label,
+            } => apps_label = label.clone(),
+            DockItem::App { label: None, .. } => {}
+        }
+    }
+    let pins = dock_pins::load(settings.as_ref(), &defaults);
+    let state = Dock(Rc::new(Inner {
+        dock: dock.clone(),
+        pinned_box,
+        separator,
+        running,
+        gap: gtk::Box::builder().css_classes(["dock-gap"]).build(),
+        tr: tr.clone(),
+        launcher: launcher.clone(),
+        toplevels: toplevels.cloned(),
+        settings: settings.clone(),
+        defaults,
+        labels,
+        apps_label,
+        icon_size: icon_size.clone(),
+        pins: RefCell::new(pins),
+        shown: RefCell::default(),
+        extra: RefCell::default(),
+        fit: RefCell::default(),
+        drag: RefCell::default(),
+        menu: RefCell::default(),
+        menu_press: RefCell::default(),
+        rebuild_pending: Cell::new(false),
+    }));
+    // 셸이 끝날 때까지 둔다. 처리기들은 약한 참조만 갖는다
+    let keep_alive = state.clone();
+    window.connect_destroy(move |_| {
+        let _ = &keep_alive;
+    });
+
     // 아이콘 크기를 다시 맞추면 최소화 칸도 옮겨 가므로 칸의 자리를 다시 잰다
     let reporter = SlotReporter::new(&window);
     let fit: Rc<dyn Fn()> = {
@@ -380,6 +1097,7 @@ pub fn build(
             reporter.schedule();
         })
     };
+    state.0.fit.replace(Some(fit.clone()));
     {
         let (fit, icon_size) = (fit.clone(), icon_size.clone());
         minimized::follow(move |windows| {
@@ -398,58 +1116,20 @@ pub fn build(
         });
     }
 
+    state.rebuild_pins();
     if let Some(toplevels) = toplevels {
-        let pinned = Rc::new(pinned);
-        let clicks = toplevels.clone();
-        let (fit, icon_size) = (fit.clone(), icon_size.clone());
-        // 지금 구분선 뒤에 놓인 앱. 창 제목만 바뀌는 것처럼 목록이 같으면 단추를 다시 만들지 않는다
-        let shown: RefCell<Vec<String>> = RefCell::default();
-        toplevels.subscribe(move |toplevels| {
-            let open = toplevels.list();
-            for item in pinned.iter() {
-                let on = open
-                    .iter()
-                    .any(|toplevel| apps::same_app(&item.ids, &toplevel.app_id));
-                item.dot.set_opacity(if on { 1.0 } else { 0.0 });
+        let weak = Rc::downgrade(&state.0);
+        toplevels.subscribe(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Dock(inner).refresh();
             }
-            let mut extra: Vec<String> = Vec::new();
-            for toplevel in open {
-                let id = toplevel.app_id;
-                if !id.is_empty()
-                    && !pinned.iter().any(|item| apps::same_app(&item.ids, &id))
-                    && !extra.contains(&id)
-                {
-                    extra.push(id);
-                }
-            }
-            if *shown.borrow() == extra {
-                return;
-            }
-            // Dock에 없는 실행 중인 앱을 구분선 뒤에 다시 늘어놓는다
-            while let Some(child) = running.first_child() {
-                running.remove(&child);
-            }
-            for app_id in &extra {
-                let info = apps::for_window(app_id);
-                let name = info
-                    .as_ref()
-                    .map(|info| info.name().to_string())
-                    .unwrap_or_else(|| app_id.clone());
-                let image = app_image(info.as_ref(), icon_size.get());
-                let (button, item) = app_button(image, &name, app_id, info, Some(&clicks));
-                item.dot.set_opacity(1.0);
-                running.append(&button);
-            }
-            separator.set_visible(!extra.is_empty());
-            shown.replace(extra);
-            // 실행 중인 앱이 늘거나 줄면 화면에 들도록 다시 맞춘다
-            fit();
         });
     }
+    state.accept_drops();
 
     window.set_child(Some(&dock));
     if let Some(settings) = &settings {
-        follow_settings(settings, &dock, &icon_size, &fit);
+        follow_settings(settings, &state, &icon_size, &fit);
     }
     window.present();
     fit();
@@ -460,10 +1140,10 @@ pub fn build(
 /// 설정 키 하나가 바뀌었을 때 할 일
 type SettingChanged = dyn Fn(&gio::Settings, &str);
 
-/// 시스템 설정의 Dock 크기, 투명도, 실행 중 표시를 따른다
+/// 시스템 설정의 Dock 크기, 투명도, 실행 중 표시와 Dock에 유지한 앱을 따른다
 fn follow_settings(
     settings: &gio::Settings,
-    dock: &gtk::Box,
+    state: &Dock,
     icon_size: &Rc<Cell<i32>>,
     fit: &Rc<dyn Fn()>,
 ) {
@@ -477,7 +1157,8 @@ fn follow_settings(
         );
     }
     let apply: Rc<SettingChanged> = {
-        let (dock, icon_size, fit) = (dock.clone(), icon_size.clone(), fit.clone());
+        let (dock, icon_size, fit) = (state.0.dock.clone(), icon_size.clone(), fit.clone());
+        let weak = Rc::downgrade(&state.0);
         Rc::new(move |settings, key| match key {
             SIZE_KEY => {
                 icon_size.set(settings.int(SIZE_KEY));
@@ -486,10 +1167,15 @@ fn follow_settings(
             TRANSPARENCY_KEY => glass.load_from_string(&glass_css(settings.double(key))),
             INDICATORS_KEY if settings.boolean(key) => dock.remove_css_class("no-indicators"),
             INDICATORS_KEY => dock.add_css_class("no-indicators"),
+            dock_pins::KEY => {
+                if let Some(inner) = weak.upgrade() {
+                    Dock(inner).reload_pins(settings);
+                }
+            }
             _ => {}
         })
     };
-    for key in [SIZE_KEY, TRANSPARENCY_KEY, INDICATORS_KEY] {
+    for key in [SIZE_KEY, TRANSPARENCY_KEY, INDICATORS_KEY, dock_pins::KEY] {
         // 처리기가 설정 객체를 붙들어 셸이 끝날 때까지 둔다
         let (changed, keep_alive) = (apply.clone(), settings.clone());
         settings.connect_changed(Some(key), move |settings, key| {

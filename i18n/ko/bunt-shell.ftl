@@ -49,6 +49,14 @@ notifications-date-format = %-m월 %-d일
 
 dock-terminal = 터미널
 dock-apps = 앱
+# Dock 앱 아이콘의 단축 메뉴 (macOS 26의 Dock 메뉴)
+dock-menu-options = 옵션
+dock-menu-keep = Dock에 유지
+dock-menu-remove = Dock에서 제거
+dock-menu-open = 열기
+dock-menu-quit = 종료
+# 고정 앱을 Dock 밖으로 끌어 두면 아이콘 위에 뜬다. 그때 놓으면 Dock에서 뺀다
+dock-remove = 제거
 launcher-search = 응용 프로그램 검색
 launcher-empty = 일치하는 앱이 없습니다
 launcher-category-utilities = 유틸리티
