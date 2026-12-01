@@ -239,6 +239,11 @@ impl Touch {
         !self.fingers.is_empty()
     }
 
+    /// 먼저 닿은 손가락의 지금 자리 (전역 논리 좌표). 손가락으로 시작한 끌기의 아이콘을 여기에 그린다 (dnd.rs)
+    pub fn first_finger(&self) -> Option<Point<f64, Logical>> {
+        self.fingers.first().map(|finger| finger.position)
+    }
+
     /// 사람이 포인터를 움직였다 (input.rs의 pointer_moved). 손가락으로 꺼낸 막대는 포인터의 규칙(막대를 떠나면 잠시 뒤
     /// 숨기)으로 돌아간다
     pub fn pointer_moved(&mut self) {
@@ -731,6 +736,10 @@ impl BuntState {
         let Some(index) = self.touch.position(slot) else {
             return;
         };
+        // 손가락으로 끄는 동안 아이콘이 손가락을 따라간다 (dnd.rs)
+        if self.dnd_icon.as_ref().is_some_and(|icon| icon.by_touch()) {
+            self.queue_redraw_all();
+        }
         let finger = &mut self.touch.fingers[index];
         finger.position = pos;
         match finger.route {

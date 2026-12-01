@@ -78,8 +78,7 @@ use smithay::{
         selection::{
             SelectionHandler, SelectionTarget,
             data_device::{
-                ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-                set_data_device_focus,
+                DataDeviceHandler, DataDeviceState, ServerDndGrabHandler, set_data_device_focus,
             },
         },
         shell::{
@@ -172,6 +171,8 @@ pub struct BuntState {
     pub foreign_toplevels: ForeignToplevelState,
     pub seat: Seat<BuntState>,
     pub cursor_status: CursorImageStatus,
+    /// 앱이 끄는 중인 것의 아이콘 (dnd.rs). 끌기가 끝나면 비운다
+    pub dnd_icon: Option<crate::dnd::DndIcon>,
     /// 컴포지터가 가로챈 단축키의 키. 뗄 때도 앱에 보내지 않는다
     pub suppressed_keys: Vec<u32>,
     /// 키보드 단축키 (표와 시스템 설정에서 바꾼 값)
@@ -388,6 +389,7 @@ impl BuntState {
             foreign_toplevels,
             seat,
             cursor_status: CursorImageStatus::default_named(),
+            dnd_icon: None,
             suppressed_keys: Vec::new(),
             shortcuts,
             key_repeat: None,
@@ -1454,6 +1456,15 @@ impl CompositorHandler for BuntState {
         // 버퍼 전체를 손상으로 알리는 앱(GTK의 cairo 렌더러)은 실제로 바뀐 곳만 다시 그린다
         shmdiff::narrow_damage(surface);
         on_commit_buffer_handler::<Self>(surface);
+        // 끌기 아이콘: 앱이 옮긴 만큼 자리를 고치고 다시 그린다 (space 밖의 표면이라 따로 본다)
+        if let Some(icon) = self
+            .dnd_icon
+            .as_mut()
+            .filter(|icon| icon.surface == *surface)
+        {
+            icon.commit();
+            self.queue_redraw_all();
+        }
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) {
@@ -2391,7 +2402,7 @@ impl DataDeviceHandler for BuntState {
     }
 }
 
-impl ClientDndGrabHandler for BuntState {}
+// ClientDndGrabHandler는 dnd.rs에 있다 (끌기 아이콘)
 impl ServerDndGrabHandler for BuntState {}
 
 impl OutputHandler for BuntState {}
