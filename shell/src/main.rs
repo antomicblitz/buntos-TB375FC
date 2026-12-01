@@ -23,6 +23,10 @@ mod dbus;
 // 데스크탑 폴더의 파일과 폴더(배경화면 위 층)
 mod desktop;
 mod dock;
+/// Dock 앱 아이콘의 단축 메뉴
+mod dock_menu;
+/// Dock에 유지한 앱의 목록
+mod dock_pins;
 mod extras;
 /// 얼굴 인식: 메뉴 막대의 카메라 표시와 확인 판 (ADR-016)
 mod face;

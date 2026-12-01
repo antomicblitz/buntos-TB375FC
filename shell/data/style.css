@@ -314,6 +314,31 @@ menubutton.dock-item > button:checked {
   background: var(--separator);
 }
 
+/* 끄는 아이콘을 놓을 자리에 벌어지는 빈칸. 너비는 셸이 아이콘 크기에 맞춘다(dock.rs) */
+.dock-gap {
+  min-height: 1px;
+}
+
+/* 손가락으로 길게 눌러 든 아이콘(iPadOS의 Dock). 움직이면 끌리고 떼면 단축 메뉴가 뜬다 */
+button.dock-item.dock-lifted {
+  background: var(--hover);
+}
+
+button.dock-item.dock-lifted image {
+  -gtk-icon-transform: scale(1.1);
+}
+
+/* 고정 앱을 Dock 밖으로 끌어 두면 아이콘 위에 뜨는 "제거"(macOS). 높이는 셸이 늘 잡아 둔다(HINT_HEIGHT) */
+.dock-remove-hint {
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-strong);
+  box-shadow: var(--shadow-card), 0 0 0 1px var(--glass-outline);
+  color: var(--label);
+  font-size: var(--text-footnote);
+  font-weight: 600;
+}
+
 /* 최소화한 창의 그림. 오른쪽 아래의 앱 아이콘은 그림 위에 얹는다(dock.rs). 창 그림은 컴포지터가 둥근
    모서리째 떠서 보낸다. 흰 창이 유리 판에 묻히지 않게 창 모양을 따라 옅은 그림자를 둔다 */
 image.dock-window {

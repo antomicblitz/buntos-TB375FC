@@ -77,6 +77,11 @@ bunt-shell 설정. 시스템 설정의 "메뉴 막대", "데스크탑 및 Dock",
       <default>true</default>
       <summary>Dock에서 실행 중인 앱 아이콘 아래에 점 보기</summary>
     </key>
+    <key name="dock-apps" type="as">
+      <default>[]</default>
+      <summary>Dock에 유지한 앱 (구분선 앞, 차례대로)</summary>
+      <description>.desktop 파일 ID의 목록이다. builtin:apps는 모든 앱 단추다. 비어 있으면 셸의 기본 목록(shell.toml)이다. 사람이 Dock 앱 아이콘의 단축 메뉴(옵션 ▸ Dock에 유지, Dock에서 제거)나 끌어 놓기로 바꾸면 셸이 목록 전체를 적는다</description>
+    </key>
     <key name="minimize-effect" type="s">
       <choices>
         <choice value="genie"/>
