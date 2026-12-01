@@ -110,7 +110,7 @@ The global model, the Lenovo Idea Tab Pro (TB373FU), uses the same hardware. Its
 
 | Path | Contents |
 |---|---|
-| `kernel/tb375fc/` | The kernel on Linux 7.2.12: a queue of 216 patches, device trees, a config fragment and the build script |
+| `kernel/tb375fc/` | The kernel on Linux 7.2.12: a queue of 217 patches, device trees, a config fragment and the build script |
 | `bsp/lenovo-tb375fc/` | Boot images (boot, vendor_boot, init_boot, dtbo), the initramfs, the mkosi board profile, the Mesa, UPower, VA-API driver and libcamera packages, and firmware extraction |
 | `docs/tb375fc/` | Design, bring-up checklist and notes on Wi-Fi, video decoding and the camera (in Korean), plus an outside contributor's pen findings (in English) |
 | `comp/`, `shell/`, `settings/`, `face/`, … | The buntOS desktop. It is shared with the desktop line and merged into this repository. |

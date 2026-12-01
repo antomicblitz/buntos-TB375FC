@@ -1,0 +1,126 @@
+From: buntOS contributors
+Subject: [PATCH] wifi: mt76: mt7921: give the SoC firmware the IGTK
+
+The firmware on the MT6897 answers the AP's ADDBA request by itself. On a
+network with management frame protection (WPA3-SAE, PMF required) it does
+not get through: the AP sends ADDBA again about every second and never
+aggregates, and downloads stay around 30 Mbit/s. The SoC add_key took only
+data ciphers, so the IGTK stayed in mac80211 and the firmware never had the
+BIP state of the BSS.
+
+Install it the way gen4m does (common/wlan_oid.c wlanoidSetAddKeyImpl, with
+CFG_WIFI_IGTK_GTK_SEPARATE set for everything but CONNAC3X; read in Motorola's
+vendor-mediatek-kernel_modules-connectivity-wlan-core-gen4m,
+android-16-release-w1wn36.18-114): cipher 6
+(BIP-CMAC-128), key ID 3 whichever of 4 and 5 mac80211 uses, a broadcast WTBL
+entry of its own (secPrivacySeekForBcEntry; here MT792x_WTBL_RESERVED - 3,
+next to the group keys), and no management protection flag, as gen4m sets
+that only on the pairwise key.
+
+The firmware needs the key for its own Block Ack handshake only. set_key
+returns 1 for it, so mac80211 keeps BIP in software (MIC, replay check and
+MMIE, RX and TX) and never hands the key to the TX path, and a BIP frame is
+never taken as checked by the hardware. mac80211 then doesn't call
+DISABLE_KEY for it: the firmware keeps the IGTK until the next one replaces
+it or the station goes.
+
+The same fix, in a separate driver for an MT6833 (gen4m CONNAC1X), brought
+that one from 27 to 160 Mbit/s on a PMF network.
+
+Seen on the device at 5 GHz (VHT80, 2x2, 5180 MHz, -35 to -49 dBm), AP in
+WPA2/WPA3 transition mode, client on SAE with PMF required (iw: MFP yes),
+TCP over SSH to a host on the LAN:
+- without this: 31 Mbit/s down
+- with this: 370, 360, 358, 360 Mbit/s down; 111 to 142 Mbit/s up
+- Internet download 81 Mbit/s before and after (the line's limit), with
+  this; about 25 without
+- same AP, PMF off: 344 Mbit/s down, no change in behaviour
+No Block Ack action frame reached mac80211 in 60 seconds of download in any
+of these, with or without this. Not tried: IGTK rekey, roaming between APs,
+suspend and resume, BIP-GMAC and BIP-CMAC-256 (left with mac80211 alone).
+---
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/mac.c b/drivers/net/wireless/mediatek/mt76/mt7921/mac.c
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/mac.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/mac.c
+@@ -248,6 +248,7 @@ mt7921_mac_fill_rx(struct mt792x_dev *dev, struct sk_buff *skb)
+ 		status->flag |= RX_FLAG_MMIC_ERROR;
+ 
+ 	if (FIELD_GET(MT_RXD1_NORMAL_SEC_MODE, rxd1) != 0 &&
++	    FIELD_GET(MT_RXD1_NORMAL_SEC_MODE, rxd1) != MT_CIPHER_BIP_CMAC_128 &&
+ 	    !(rxd1 & (MT_RXD1_NORMAL_CLM | MT_RXD1_NORMAL_CM))) {
+ 		status->flag |= RX_FLAG_DECRYPTED;
+ 		status->flag |= RX_FLAG_IV_STRIPPED;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/main.c b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/main.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/main.c
+@@ -564,6 +564,19 @@ static int mt7921_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd,
+ 
+ 	if (dev->hif_ops->add_key) {
+ 		err = dev->hif_ops->add_key(dev, vif, wcid, key, cmd);
++		/*
++		 * TB375FC: the firmware holds the IGTK only for its own
++		 * Block Ack handshake. Return 1 so mac80211 keeps BIP
++		 * (MIC, replay check, MMIE) in software.
++		 */
++		if (key->cipher == WLAN_CIPHER_SUITE_AES_CMAC) {
++			if (cmd == SET_KEY)
++				dev_dbg(dev->mt76.dev,
++					"IGTK %d to firmware: %d\n",
++					key->keyidx, err);
++			err = cmd == SET_KEY ? 1 : 0;
++			goto out;
++		}
+ 		if (!err)
+ 			mt76_wcid_key_setup(&dev->mt76, wcid, key);
+ 		goto out;
+diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/soc_mcu.c
+@@ -72,6 +72,9 @@
+ #define MT7921_SOC_CIPHER_CCMP_256	10
+ #define MT7921_SOC_CIPHER_GCMP		11
+ #define MT7921_SOC_CIPHER_GCMP_256	12
++#define MT7921_SOC_CIPHER_BIP_CMAC_128	6
++/* gen4m CFG_WIFI_IGTK_GTK_SEPARATE: the IGTK always goes in as key ID 3 */
++#define MT7921_SOC_IGTK_KEY_ID		3
+ 
+ struct mt7921_soc_bss_rlm {
+ 	u8 bss_idx;
+@@ -1333,11 +1336,26 @@ int mt7921_soc_mcu_add_key(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+ 	case WLAN_CIPHER_SUITE_GCMP_256:
+ 		req.cipher = MT7921_SOC_CIPHER_GCMP_256;
+ 		break;
++	case WLAN_CIPHER_SUITE_AES_CMAC:
++		/*
++		 * The firmware answers the AP's ADDBA itself and needs the
++		 * BIP state of the BSS to do so on a PMF connection (without
++		 * it the AP re-sends ADDBA every second and never
++		 * aggregates). gen4m: key ID 3, broadcast WTBL entry, no
++		 * management protection flag.
++		 */
++		if (pairwise || key->keyidx < 4 || key->keyidx > 5)
++			return -EOPNOTSUPP;
++		req.cipher = MT7921_SOC_CIPHER_BIP_CMAC_128;
++		req.key_id = MT7921_SOC_IGTK_KEY_ID;
++		req.wlan_idx = MT792x_WTBL_RESERVED - MT7921_SOC_IGTK_KEY_ID;
++		break;
+ 	default:
+ 		return -EOPNOTSUPP;
+ 	}
+ 
+-	if (key->keylen > sizeof(req.key) || key->keyidx > 3)
++	if (key->keylen > sizeof(req.key) ||
++	    (key->keyidx > 3 && req.cipher != MT7921_SOC_CIPHER_BIP_CMAC_128))
+ 		return -EOPNOTSUPP;
+ 
+ 	if (vif->bss_conf.bssid)
+@@ -1345,7 +1363,8 @@ int mt7921_soc_mcu_add_key(struct mt792x_dev *dev, struct ieee80211_vif *vif,
+ 
+ 	rcu_read_lock();
+ 	sta = wcid_to_sta(wcid);
+-	req.mgmt_protection = sta && sta->mfp;
++	req.mgmt_protection = sta && sta->mfp &&
++			      req.cipher != MT7921_SOC_CIPHER_BIP_CMAC_128;
+ 	rcu_read_unlock();
+ 
+ 	if (cmd == SET_KEY) {
