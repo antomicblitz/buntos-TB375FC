@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 충전기가 꺼진 태블릿을 켠 부팅이면 데스크톱 대신 꺼진 채 충전으로 간다.
+# LK는 이때 부팅 모드 8(꺼진 채 충전, 낮은 배터리면 9)로 시작하고 Wi-Fi·블루투스 펌웨어를 올리지 않는다.
+# 커널이 그 모드를 buntos.lk_bootmode=로 넘긴다(kernel/tb375fc/test-kernel/builtin-dtb.py).
+# 기본 목표를 이른 생성기 폴더($2)에 두어 /etc의 graphical.target보다 앞서게 한다.
+mode=
+for arg in $(cat /proc/cmdline); do
+	case $arg in
+	buntos.lk_bootmode=*) mode=${arg#*=} ;;
+	esac
+done
+case $mode in
+8 | 9) ln -sf /usr/lib/systemd/system/buntos-charging.target "${2:-$1}/default.target" ;;
+esac
+exit 0

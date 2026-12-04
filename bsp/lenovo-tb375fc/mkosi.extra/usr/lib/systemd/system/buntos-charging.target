@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 꺼진 채 충전. 충전기가 꺼진 태블릿을 켰을 때 buntos-charging-generator가 기본 목표로 고른다.
+# 화면 드라이버와 충전만 올리고 로그인 화면, 네트워크, 무선은 띄우지 않는다.
+[Unit]
+Description=Charging while off
+Requires=basic.target
+Wants=buntos-display.service buntos-charge.service buntos-charging.service
+Conflicts=rescue.service rescue.target
+After=basic.target rescue.service rescue.target
+AllowIsolate=yes

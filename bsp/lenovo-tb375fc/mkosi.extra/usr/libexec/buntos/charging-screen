@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 꺼진 채 충전의 화면(buntos-charging.service).
+# - 배터리 그림과 잔량을 그린다. 충전 중이면 초록, 낮으면 빨강. 10초 뒤 화면을 끈다.
+# - 전원 버튼을 짧게 누르면 다시 보여 주고, 2초 넘게 누르면 곧바로 로고로 바꿔 손을 떼도 된다는 것을 보이고
+#   정상으로 다시 켠다(systemctl reboot). 다시 켜면 LK가 보통 부팅으로 가서 Wi-Fi·블루투스 펌웨어를 올린다.
+# - 밝기는 바꾸지 않는다(켜고 끄기만). systemd-backlight가 끌 때 밝기를 적어 두어 다음 부팅으로 넘어간다.
+# - 충전기를 빼면 끈다(systemctl poweroff). 충전기가 없으면 꺼진 채로 남는다.
+# 화면은 DRM 덤 버퍼에 직접 그린다. 그림은 SVG를 GdkPixbuf로 그려 만든다(Pretendard).
+import ctypes
+import fcntl
+import mmap
+import os
+import select
+import struct
+import subprocess
+import sys
+import time
+
+import gi
+
+gi.require_version('GdkPixbuf', '2.0')
+from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
+
+PS = '/sys/class/power_supply'
+CHARGER = PS + '/mt6375-charger'
+GAUGE = PS + '/mm8013'
+BACKLIGHT = '/sys/class/backlight/backlight'
+KEY_POWER = 116
+EV_KEY = 1
+LONG_PRESS = 2.0
+SHOW_FOR = 10.0
+
+
+def log(msg):
+    print(f'charging-screen: {msg}', flush=True)
+
+
+def ioc(direction, nr, size, kind='d'):
+    return (direction << 30) | (size << 16) | (ord(kind) << 8) | nr
+
+
+GETRESOURCES = ioc(3, 0xA0, 64)
+GETENCODER = ioc(3, 0xA6, 20)
+GETCONNECTOR = ioc(3, 0xA7, 80)
+SETCRTC = ioc(3, 0xA2, 104)
+ADDFB = ioc(3, 0xAE, 28)
+CREATE_DUMB = ioc(3, 0xB2, 32)
+MAP_DUMB = ioc(3, 0xB3, 16)
+SET_MASTER = ioc(0, 0x1E, 0)
+EVIOCGRAB = ioc(1, 0x90, 4, 'E')
+MODE_TYPE_PREFERRED = 1 << 3
+
+
+def drm(fd, req, fmt, *vals):
+    buf = bytearray(struct.pack(fmt, *vals))
+    fcntl.ioctl(fd, req, buf, True)
+    return struct.unpack(fmt, buf)
+
+
+def u32s(n):
+    a = (ctypes.c_uint32 * max(n, 1))()
+    return a, ctypes.addressof(a)
+
+
+def read(path, default=''):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+def write(path, value):
+    try:
+        with open(path, 'w') as f:
+            f.write(str(value))
+    except OSError:
+        pass
+
+
+class Display:
+    """The panel through the mediatek-drm card: one dumb buffer, shown or switched off."""
+
+    def __init__(self):
+        card = next((f'/dev/dri/{c}' for c in sorted(os.listdir('/sys/class/drm'))
+                     if c.startswith('card') and '-' not in c and
+                     os.path.basename(os.path.realpath(f'/sys/class/drm/{c}/device/driver')) == 'mediatek-drm'),
+                    None)
+        if not card:
+            raise RuntimeError('no mediatek-drm card')
+        self.fd = os.open(card, os.O_RDWR | os.O_CLOEXEC)
+        try:
+            fcntl.ioctl(self.fd, SET_MASTER)
+        except OSError:
+            pass
+        r = drm(self.fd, GETRESOURCES, '4Q8I', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        nfb, ncrtc, nconn, nenc = r[4:8]
+        fbs, pf = u32s(nfb)
+        crtcs, pc = u32s(ncrtc)
+        conns, pn = u32s(nconn)
+        encs, pe = u32s(nenc)
+        drm(self.fd, GETRESOURCES, '4Q8I', pf, pc, pn, pe, nfb, ncrtc, nconn, nenc, 0, 0, 0, 0)
+        for cid in conns[:nconn]:
+            c = drm(self.fd, GETCONNECTOR, '4Q12I', 0, 0, 0, 0, 0, 0, 0, 0, cid, 0, 0, 0, 0, 0, 0, 0)
+            nmodes, nencoders, encoder, connection = c[4], c[6], c[7], c[11]
+            if connection != 1 or not nmodes:
+                continue
+            modes = ctypes.create_string_buffer(68 * nmodes)
+            cencs, pce = u32s(nencoders)
+            drm(self.fd, GETCONNECTOR, '4Q12I', pce, ctypes.addressof(modes), 0, 0,
+                nmodes, 0, nencoders, 0, cid, 0, 0, 0, 0, 0, 0, 0)
+            raw = [modes.raw[i * 68:(i + 1) * 68] for i in range(nmodes)]
+            # drm_mode_modeinfo: hdisplay at 4, vdisplay at 14, type at 32
+            pick = next((m for m in raw if struct.unpack_from('I', m, 32)[0] & MODE_TYPE_PREFERRED), raw[0])
+            self.mode = pick
+            self.width, self.height = struct.unpack_from('H', pick, 4)[0], struct.unpack_from('H', pick, 14)[0]
+            self.conn = cid
+            enc = drm(self.fd, GETENCODER, '5I', encoder or cencs[0], 0, 0, 0, 0)
+            crtc, possible = enc[2], enc[3]
+            if not crtc:
+                crtc = next(crtcs[i] for i in range(ncrtc) if possible & (1 << i))
+            self.crtc = crtc
+            break
+        else:
+            raise RuntimeError('no connected panel')
+        d = drm(self.fd, CREATE_DUMB, 'IIIIIIQ', self.height, self.width, 32, 0, 0, 0, 0)
+        handle, self.pitch, size = d[4], d[5], d[6]
+        self.fb = drm(self.fd, ADDFB, '7I', 0, self.width, self.height, self.pitch, 32, 24, handle)[0]
+        offset = drm(self.fd, MAP_DUMB, 'IIQ', handle, 0, 0)[2]
+        self.map = mmap.mmap(self.fd, size, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=offset)
+        self.lit = False
+        log(f'{card} connector {self.conn} crtc {self.crtc} {self.width}x{self.height}')
+
+    def put(self, xrgb):
+        row = self.width * 4
+        if self.pitch == row:
+            self.map[0:len(xrgb)] = xrgb
+        else:
+            for y in range(self.height):
+                self.map[y * self.pitch:y * self.pitch + row] = xrgb[y * row:(y + 1) * row]
+
+    def on(self):
+        conn = (ctypes.c_uint32 * 1)(self.conn)
+        drm(self.fd, SETCRTC, 'Q7I68s', ctypes.addressof(conn), 1, self.crtc, self.fb, 0, 0, 0, 1, self.mode)
+        # Only switch the backlight on and off. systemd-backlight saves the brightness at shutdown,
+        # so a level set here would carry over into the next normal boot (seen 2026-12-04).
+        write(f'{BACKLIGHT}/bl_power', 0)
+        self.lit = True
+
+    def off(self):
+        drm(self.fd, SETCRTC, 'Q7I68s', 0, 0, self.crtc, 0, 0, 0, 0, 0, bytes(68))
+        write(f'{BACKLIGHT}/bl_power', 4)
+        self.lit = False
+
+
+def battery():
+    level = read(f'{GAUGE}/capacity', '0')
+    status = read(f'{CHARGER}/status') or read(f'{GAUGE}/status')
+    return (int(level) if level.isdigit() else 0), status
+
+
+def starting_picture(w, h):
+    """Shown the moment a hold is accepted, so the key can be let go: the menu bar's "b" logo."""
+    s = h * 0.13 / 14
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}">
+<rect width="{w}" height="{h}" fill="#000000"/>
+<g transform="translate({w / 2 - 8.25 * s:.1f} {h / 2 - 8 * s:.1f}) scale({s:.3f})" fill="#FFFFFF">
+<rect x="2.5" y="1" width="2.5" height="14" rx="1.25"/>
+<path fill-rule="evenodd" d="M9 5a5 5 0 1 0 0 10a5 5 0 1 0 0-10zM9 7.5a2.5 2.5 0 1 1 0 5a2.5 2.5 0 1 1 0-5z"/>
+</g>
+</svg>'''
+
+
+def picture(w, h, level, status, starting=False):
+    """The screen as SVG: a battery with its level, a bolt while charging, the percentage."""
+    if starting:
+        return starting_picture(w, h)
+    charging = status == 'Charging'
+    bw = round(w * 0.2)
+    bh = round(bw * 0.46)
+    x, y = (w - bw) // 2, (h - bh) // 2 - round(bh * 0.25)
+    sw = max(4, round(bh * 0.035))
+    gap = round(bh * 0.06)
+    inner = bw - 2 * (sw + gap)
+    fill_w = max(round(inner * 0.04), round(inner * min(level, 100) / 100))
+    color = '#30D158' if charging else ('#FF453A' if level <= 20 else '#FFFFFF')
+    cap_w, cap_h = round(bh * 0.07), round(bh * 0.32)
+    s = bh * 0.62 / 24
+    bolt = ''
+    if charging and not starting:
+        bolt = (f'<path transform="translate({w / 2 - 12 * s:.1f} {y + bh / 2 - 12 * s:.1f}) scale({s:.3f})" '
+                'd="M13.5 1.5 L4 13.5 H11 L10 22.5 L20 10 H12.8 Z" fill="#FFFFFF" '
+                f'stroke="#000000" stroke-opacity="0.35" stroke-width="{1.2:.1f}" stroke-linejoin="round"/>')
+    text = '' if starting else f'{level}%'
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}">
+<rect width="{w}" height="{h}" fill="#000000"/>
+<rect x="{x + sw / 2}" y="{y + sw / 2}" width="{bw - sw}" height="{bh - sw}" rx="{bh * 0.2:.1f}"
+ fill="none" stroke="#FFFFFF" stroke-opacity="0.45" stroke-width="{sw}"/>
+<rect x="{x + bw + gap / 2}" y="{y + (bh - cap_h) / 2}" width="{cap_w}" height="{cap_h}" rx="{cap_w / 2:.1f}"
+ fill="#FFFFFF" fill-opacity="0.45"/>
+<rect x="{x + sw + gap}" y="{y + sw + gap}" width="{fill_w}" height="{bh - 2 * (sw + gap)}"
+ rx="{bh * 0.12:.1f}" fill="{color}"/>
+{bolt}
+<text x="{w / 2}" y="{y + bh + bh * 0.62:.0f}" text-anchor="middle" font-family="Pretendard" font-weight="500"
+ font-size="{bh * 0.36:.0f}" fill="#FFFFFF">{text}</text>
+</svg>'''
+
+
+def render(svg, w, h):
+    stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(svg.encode()))
+    pb = GdkPixbuf.Pixbuf.new_from_stream(stream, None)
+    if pb.get_width() != w or pb.get_height() != h:
+        pb = pb.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+    if not pb.get_has_alpha():
+        pb = pb.add_alpha(False, 0, 0, 0)
+    px, stride = pb.get_pixels(), pb.get_rowstride()
+    if stride != w * 4:
+        px = b''.join(px[y * stride:y * stride + w * 4] for y in range(h))
+    out = bytearray(w * h * 4)
+    out[0::4] = px[2::4]
+    out[1::4] = px[1::4]
+    out[2::4] = px[0::4]
+    return out
+
+
+def power_key():
+    """The input device that reports KEY_POWER (mtk-pmic-keys), grabbed so nobody else acts on it."""
+    for name in sorted(os.listdir('/sys/class/input')):
+        if not name.startswith('event'):
+            continue
+        words = read(f'/sys/class/input/{name}/device/capabilities/key').split()[::-1]
+        bit = KEY_POWER % 64
+        if len(words) > KEY_POWER // 64 and (int(words[KEY_POWER // 64], 16) >> bit) & 1:
+            fd = os.open(f'/dev/input/{name}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            try:
+                fcntl.ioctl(fd, EVIOCGRAB, 1)
+            except OSError:
+                pass
+            # The driver reports only clicks unless asked for presses (patch 0257); a hold needs presses
+            report = f'/sys/class/input/{name}/device/device/power_key_report'
+            write(report, 'press')
+            log(f'power key on {name} ({read(f"/sys/class/input/{name}/device/name")}), '
+                f'reports {read(report, "clicks only")}')
+            return fd
+    log('no power key found')
+    return None
+
+
+def main():
+    for _ in range(150):
+        if os.path.exists(f'{GAUGE}/capacity') and os.path.exists(f'{CHARGER}/online'):
+            break
+        time.sleep(0.1)
+    disp = Display()
+    key = power_key()
+    shown = None
+    lit_until = 0.0
+    pressed_at = None
+    unplugged = 0
+    last_check = 0.0
+
+    def show(force=False):
+        nonlocal shown
+        level, status = battery()
+        if force or shown != (level, status):
+            disp.put(render(picture(disp.width, disp.height, level, status), disp.width, disp.height))
+            shown = (level, status)
+        if not disp.lit:
+            disp.on()
+
+    show(True)
+    lit_until = time.monotonic() + SHOW_FOR
+    log(f'battery {shown[0]}% {shown[1]}')
+    # Drawn now so the hold gets an answer at once
+    starting = render(starting_picture(disp.width, disp.height), disp.width, disp.height)
+    while True:
+        now = time.monotonic()
+        ready = select.select([key] if key is not None else [], [], [], 0.1 if pressed_at else 1.0)[0]
+        if ready:
+            try:
+                data = os.read(key, 24 * 64)
+            except BlockingIOError:
+                data = b''
+            for i in range(0, len(data) - 23, 24):
+                _s, _u, kind, code, value = struct.unpack_from('llHHi', data, i)
+                if kind != EV_KEY or code != KEY_POWER:
+                    continue
+                if value == 1:
+                    pressed_at = now
+                    show()
+                elif value == 0:
+                    pressed_at = None
+                lit_until = now + SHOW_FOR
+        if pressed_at is not None and now - pressed_at >= LONG_PRESS:
+            disp.put(starting)
+            if not disp.lit:
+                disp.on()
+            log('power key held, starting normally')
+            subprocess.run(['systemctl', 'reboot'], check=False)
+            time.sleep(60)
+            return
+        if now - last_check >= 1.0:
+            last_check = now
+            if read(f'{CHARGER}/online') == '0':
+                unplugged += 1
+                if unplugged >= 2:
+                    log('charger removed, powering off')
+                    disp.off()
+                    subprocess.run(['systemctl', 'poweroff'], check=False)
+                    time.sleep(60)
+                    return
+            else:
+                unplugged = 0
+            if disp.lit:
+                show()
+        if disp.lit and pressed_at is None and now > lit_until:
+            disp.off()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as e:  # noqa: BLE001 - systemd restarts us; say why
+        log(f'failed: {e}')
+        sys.exit(1)

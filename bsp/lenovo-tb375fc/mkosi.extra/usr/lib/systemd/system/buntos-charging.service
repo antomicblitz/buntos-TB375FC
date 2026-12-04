@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 꺼진 채 충전의 화면. 배터리를 보여 주고, 전원 버튼을 길게 누르면 정상으로 다시 켜고,
+# 충전기를 빼면 끈다. buntos-charging.target이 부른다
+[Unit]
+Description=Charging screen while off
+After=buntos-display.service buntos-charge.service
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/buntos/charging-screen
+Restart=on-failure
+RestartSec=2

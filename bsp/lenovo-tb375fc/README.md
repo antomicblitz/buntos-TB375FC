@@ -31,6 +31,7 @@ TB375FC(와 같은 하드웨어인 TB373FU)의 LK가 읽는 부트 이미지와 
 | `buntos-bluetooth.service` | `btmtkbeif`를 올리고 `bluetooth-up`이 어댑터에 주소를 넣는다. 주소는 처음 켤 때 만들어 `/var/lib/buntos/bluetooth-address`에 둔다. 공장 주소를 쓰려면 이 파일을 바꾼다 | Wi-Fi 뒤 |
 | `buntos-sound.service` | AFE, MT6368 코덱, 앰프, 카드를 올리고 `persist`의 앰프 보정값을 읽기 전용으로 읽어 넣는다. 못 읽으면 드라이버가 앰프를 -30 dB 아래로 묶는다 | 로그인 화면 뒤 |
 | `buntos-charge.service` | 온도 감시(`charge-guard`: 배터리 40도, 커넥터 55도)를 먼저 걸고 충전 드라이버를 올린다. 끄려면 `systemctl stop`(이번 부팅), `systemctl disable`(다음 부팅부터) | 로그인 화면 뒤 |
+| `buntos-charging.target`, `buntos-charging.service` | 충전기가 꺼진 태블릿을 켠 부팅(LK 부팅 모드 8·9)이면 `buntos-charging-generator`가 기본 목표로 고른다. 화면과 충전만 올리고 충전 화면(`libexec/buntos/charging-screen`)을 띄운다. 전원 키를 2초 잡으면 보통으로 다시 켜고, 충전기를 빼면 끈다([꺼진 채 충전](../../docs/tb375fc/offmode-charging.md)) | 꺼진 채 충전일 때만 |
 | `buntos-sleep-keys.service` | logind가 잠자기를 시작할 때마다 전원 키의 누름 횟수를 적는다(`charge-sleep mark`). 잠자기 작업이 그 뒤의 누름에 잠들지 않고 끝난다 | D-Bus 뒤 |
 | `buntos-video.service` | 디코더 쪽 버스와 IOMMU(`mtk-smi`, `mtk_iommu`), 전압 요청 블록(`mtk-dvfsrc`), 비디오 코프로세서(`mt6897-vcp`), 디코더(`mt6897-vdec`)를 차례대로 올리고, 그 뒤에 카메라 수신부(`mt6897-seninf`)와 캡처(`mt6897-camsv`)를 올린다(`libexec/buntos/video-up`). 카메라 둘도 코프로세서에 기대므로 그 뒤에 온다. 컴포지터가 화면을 처음 설정한 뒤(DSI 커넥터가 `enabled`)까지 기다린다. 그 전에 올리면 부팅 화면이 깨진다. 디코더 노드가 꺼진 커널이면 아무것도 하지 않는다 | 로그인 화면이 뜬 뒤 |
 
