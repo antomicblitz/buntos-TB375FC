@@ -1070,7 +1070,7 @@ SIP 줄에 `returned N`이 붙으면 그 값을 적는다. 0이 아니어도 벤
 | `WF: first read of the WF side` | 버스 보호가 안 풀린 채 읽어 멈춘 경우다. 그 전 폴링이 통과했어야 한다 |
 | `WF: CPU out of reset` | |
 | `no firmware own after the ROM` | 경고일 뿐이다(벤더는 기다리지 않는다). 다음 줄을 본다 |
-| `WF: ROM idle` | `WF ROM: 18060b10 = …`이면 `ROM code index`와 함께 적는다. 0x1D1E가 안 오면 WF가 ROM에서 멈춘 것이다(커뮤니티 포트가 멈춘 자리, 그쪽은 벤더 gen4m을 옮긴 것이고 포럼이 아닌 그 저장소의 기록이다) |
+| `WF: ROM idle` | `WF ROM: 18060b10 = …`이면 `ROM code index`와 함께 적는다. 0x1D1E가 안 오면 WF가 ROM에서 멈춘 것이다. 충전기로 켜진 부팅(LK 부팅 모드 8)이면 LK가 connsys 펌웨어를 올리지 않아서다([꺼진 채 충전](offmode-charging.md))(커뮤니티 포트가 멈춘 자리, 그쪽은 벤더 gen4m을 옮긴 것이고 포럼이 아닌 그 저장소의 기록이다) |
 | `ASIC revision: 79610000, driver own` | `driver own failed` |
 | `DMA rings` | 링을 만들고 WFDMA를 켠다. 여기서 멈추면 WFDMA 레지스터나 칸 접근이다 |
 
