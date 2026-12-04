@@ -258,6 +258,8 @@
 0184-watchdog-mtk_wdt-stop-a-watchdog-left-running-by-the-bootloader-on-suspend.patch
 0185-dt-bindings-input-mediatek-pmic-keys-add-the-power-key-hold-time.patch
 0186-Input-mtk-pmic-keys-sleep-on-a-click-and-power-off-on-a-long-hold.patch
+# 0257: 꺼진 채 충전 화면이 전원 키를 2초 잡은 것을 알도록, power_key_report를 "press"로 두면 누름과 뗌을 그대로 알린다
+0257-Input-mtk-pmic-keys-let-user-space-ask-for-the-power-key-press-and-release.patch
 0187-clk-mediatek-mt6897-keep-univpll-running.patch
 0188-pmdomain-mediatek-mt6897-keep-the-display-domains-on.patch
 0189-drm-mediatek-do-not-ask-for-a-VT-switch-on-system-sleep.patch
