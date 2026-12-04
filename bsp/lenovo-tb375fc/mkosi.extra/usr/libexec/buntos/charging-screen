@@ -51,6 +51,8 @@ CREATE_DUMB = ioc(3, 0xB2, 32)
 MAP_DUMB = ioc(3, 0xB3, 16)
 SET_MASTER = ioc(0, 0x1E, 0)
 EVIOCGRAB = ioc(1, 0x90, 4, 'E')
+EVIOCSCLOCKID = ioc(1, 0xA0, 4, 'E')
+CLOCK_MONOTONIC = 1
 MODE_TYPE_PREFERRED = 1 << 3
 
 
@@ -235,10 +237,12 @@ def power_key():
         bit = KEY_POWER % 64
         if len(words) > KEY_POWER // 64 and (int(words[KEY_POWER // 64], 16) >> bit) & 1:
             fd = os.open(f'/dev/input/{name}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-            try:
-                fcntl.ioctl(fd, EVIOCGRAB, 1)
-            except OSError:
-                pass
+            # EVIOCGRAB takes the value, EVIOCSCLOCKID a pointer to it
+            for req, arg in ((EVIOCGRAB, 1), (EVIOCSCLOCKID, struct.pack('i', CLOCK_MONOTONIC))):
+                try:
+                    fcntl.ioctl(fd, req, arg)
+                except OSError as e:
+                    log(f'{name}: ioctl {req:#x} failed: {e}')
             # The driver reports only clicks unless asked for presses (patch 0257); a hold needs presses
             report = f'/sys/class/input/{name}/device/device/power_key_report'
             write(report, 'press')
@@ -247,6 +251,20 @@ def power_key():
             return fd
     log('no power key found')
     return None
+
+
+def key_irqs():
+    """Counts of the mtk-pmic-keys interrupts (press and release of each key), to tell a lost one."""
+    counts = []
+    try:
+        with open('/proc/interrupts') as f:
+            for line in f:
+                if 'mtk-pmic-keys' in line:
+                    parts = line.split()
+                    counts.append(f'{parts[0].rstrip(":")}={sum(int(p) for p in parts[1:9] if p.isdigit())}')
+    except OSError:
+        pass
+    return ' '.join(counts)
 
 
 def main():
@@ -276,25 +294,35 @@ def main():
     log(f'battery {shown[0]}% {shown[1]}')
     # Drawn now so the hold gets an answer at once
     starting = render(starting_picture(disp.width, disp.height), disp.width, disp.height)
+    held = False
     while True:
-        now = time.monotonic()
         ready = select.select([key] if key is not None else [], [], [], 0.1 if pressed_at else 1.0)[0]
+        now = time.monotonic()
         if ready:
             try:
                 data = os.read(key, 24 * 64)
             except BlockingIOError:
                 data = b''
+            events = []
             for i in range(0, len(data) - 23, 24):
-                _s, _u, kind, code, value = struct.unpack_from('llHHi', data, i)
-                if kind != EV_KEY or code != KEY_POWER:
-                    continue
+                sec, usec, kind, code, value = struct.unpack_from('llHHi', data, i)
+                if kind == EV_KEY and code == KEY_POWER:
+                    # The event's own time (CLOCK_MONOTONIC): drawing must not stretch or shorten a press
+                    events.append((value, sec + usec / 1e6))
+            for value, at in events:
+                log(f'power key {"down" if value else "up"} at {at:.3f} (read {now - at:.3f} s later), irqs {key_irqs()}')
                 if value == 1:
-                    pressed_at = now
-                    show()
+                    pressed_at = at
                 elif value == 0:
+                    if pressed_at is not None and at - pressed_at >= LONG_PRESS:
+                        held = True
                     pressed_at = None
                 lit_until = now + SHOW_FOR
-        if pressed_at is not None and now - pressed_at >= LONG_PRESS:
+            if events and not held:
+                show()
+        if pressed_at is not None and time.monotonic() - pressed_at >= LONG_PRESS:
+            held = True
+        if held:
             disp.put(starting)
             if not disp.lit:
                 disp.on()
