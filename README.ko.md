@@ -149,9 +149,12 @@ Debian 13 arm64에서 빌드합니다. 이 프로젝트는 맥에서 Lima VM을 
 
 buntOS에서 쓸 앱을 만들거나 꾸러미로 낸다면 [docs/dev/app-development.md](docs/dev/app-development.md)를 보세요. 앱이 기댈 수 있는 것과 조심할 것을 적었습니다: Wayland 전용(XWayland 없음), 앱 ID와 `.desktop` 파일, ⌘ 단축키가 앱의 Ctrl 단축키로 가는 방식, 한글 입력과 화면 키보드를 위한 text-input-v3, 터치와 펜, 클립보드, 알림과 포털, AI 에이전트를 위한 접근성, 설치 형식과 아키텍처, 그리고 이 태블릿의 사정입니다.
 
-## 업스트림
+## 리눅스 커널 업스트림
 
-패치는 업스트림에 낼 수 있는 꼴로 씁니다. 대기열의 고침 하나(MT6363 VSRAM LDO 레지스터)가 리눅스 7.4용 regulator 트리에 들어갔습니다. 나머지는 기기에서 시험한 뒤 보냅니다.
+패치는 업스트림에 낼 수 있는 꼴로 씁니다. 나머지는 기기에서 시험한 뒤 보냅니다.
+
+업스트림에 들어간 패치:
+- `regulator: mt6363: Fix the registers of the VSRAM CPU and APU LDOs` ([8aed8b66751e](https://github.com/torvalds/linux/commit/8aed8b66751e006589b6a9474af757d1ba04a857), 2026-11-01): 리눅스 7.4 메인라인에 들어갔고 7.3-stable 검토 대기열에도 올랐습니다. VSRAM CPUB·CPUM·CPUL·APU LDO의 켜기·저전력 비트가 BUCK1 그룹을 가리켜, 넷 중 하나를 끄면 그 LDO 대신 VS1이 꺼졌습니다.
 
 ## 기여
 
