@@ -749,6 +749,8 @@ impl BuntState {
     /// 다시 들여보내, 누르기가 아무 데도 가지 않거나 옛 자리로 가지 않게 한다. 사람의 장치에서 온 단추와 휠만 이 길로
     /// 온다(에이전트의 누르기는 press_button을 바로 부르고 그 앞에 포인터를 옮긴다)
     fn pointer_reenters(&mut self, time: u32) {
+        // 사람이 포인터 장치를 썼다. 손가락을 뗀 뒤의 빼내기(touch.rs)를 하지 않는다
+        self.touch.stop_following();
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };

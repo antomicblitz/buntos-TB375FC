@@ -15,6 +15,8 @@
 //!   같다). 제스처로 잡은 손가락은 받던 앱에서 거둔다(wl_touch.cancel). 꺼낸 막대는 그 막대 밖을 누르거나, 막대를 누른
 //!   손가락을 떼거나, 포인터를 움직일 때까지 둔다(iPadOS의 Dock처럼 손을 떼도 남는다).
 
+use std::time::Duration;
+
 use smithay::{
     backend::input::{AbsolutePositionEvent, Event, InputBackend, TouchEvent, TouchSlot},
     desktop::{PopupGrab, PopupUngrabStrategy, WindowSurfaceType, layer_map_for_output},
@@ -27,7 +29,10 @@ use smithay::{
         },
     },
     output::Output,
-    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    reexports::{
+        calloop::timer::{TimeoutAction, Timer},
+        wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform},
     wayland::shell::xdg::ToplevelSurface,
 };
@@ -37,6 +42,10 @@ use crate::{
     panels::Bar,
     state::BuntState,
 };
+
+/// 마지막 손가락을 뗀 뒤 포인터를 앱에서 빼내기까지 (pointer_leaves_after_touch). 앱이 떼기와 그 뒤의 호환 마우스
+/// 이벤트를 처리할 틈이다
+const POINTER_LEAVE_DELAY: Duration = Duration::from_millis(300);
 
 /// 가장자리 스와이프가 시작하는 띠의 두께 (논리 픽셀). iPadOS가 시스템 제스처 몫으로 앱에 비워 두게 하는 안전 영역과
 /// 같다: 아래는 홈 표시기 20pt, 위는 상태 막대 24pt(Face ID iPad Pro의 safeAreaInsets). GNOME Shell의 가장자리
@@ -218,8 +227,11 @@ pub struct Touch {
     /// 열린 팝업 메뉴의 그랩 (state.rs의 XdgShellHandler::grab). 손가락으로 그 밖을 누르면 닫는다
     popup_grab: Option<PopupGrab<BuntState>>,
     /// 첫 손가락이 닿을 때 포인터를 그 자리로 옮겨 그 아래 표면에 들여보냈다(pointer_follows_touch). 마지막 손가락을
-    /// 뗀 프레임 뒤에 포인터를 앱에서 빼낸다(pointer_leaves_after_touch)
+    /// 뗀 뒤 POINTER_LEAVE_DELAY가 지나면 포인터를 앱에서 빼낸다(pointer_leaves_after_touch). 그사이 사람이 포인터
+    /// 장치를 쓰면(stop_following) 빼내지 않는다
     pointer_follows: bool,
+    /// 빼내기를 잰 차례. 손가락이 다시 닿으면 늘어 앞서 잰 빼내기를 버린다
+    leave_turn: u64,
 }
 
 impl Touch {
@@ -253,6 +265,12 @@ impl Touch {
     pub fn pointer_moved(&mut self) {
         self.pointer_idle = false;
         self.held = [false; 2];
+        self.stop_following();
+    }
+
+    /// 포인터를 손가락에 맞춰 둔 것을 그만둔다: 포인터 장치를 썼으니 손가락을 뗀 뒤 포인터를 앱에서 빼내지 않는다
+    pub fn stop_following(&mut self) {
+        self.pointer_follows = false;
     }
 
     /// 손가락이 막대 `on`(막대가 아니면 None)을 눌렀다. 손가락으로 꺼내 둔 다른 막대는 놓고, 누른 막대가 꺼내 둔 막대면
@@ -624,10 +642,26 @@ impl BuntState {
         if let Some(touch) = self.seat.get_touch() {
             touch.frame(self);
         }
-        // 마지막 손가락을 뗀 프레임을 보낸 뒤에 포인터를 앱에서 빼낸다. 앱은 wl_touch.frame에서 떼기를 처리하므로
-        // 그보다 먼저 빼내면 떼기 뒤의 호환 마우스 이벤트가 hover를 다시 남긴다
-        if self.touch.fingers.is_empty() {
-            self.pointer_leaves_after_touch(event.time_msec());
+        // 마지막 손가락을 뗀 프레임 뒤 조금 있다가 포인터를 앱에서 빼낸다. 앱은 wl_touch.frame에서 떼기를 처리하고
+        // 그 뒤에 호환 마우스 이벤트로 hover를 남기므로(Firefox는 떼기 뒤 50ms쯤에 남겼다, TB375FC) 바로 빼내면 hover가
+        // 다시 남는다
+        if self.touch.fingers.is_empty() && self.touch.pointer_follows {
+            self.touch.leave_turn += 1;
+            let turn = self.touch.leave_turn;
+            let time = event.time_msec();
+            let source = self.loop_handle.insert_source(
+                Timer::from_duration(POINTER_LEAVE_DELAY),
+                move |_, _, state| {
+                    if state.touch.leave_turn == turn && state.touch.fingers.is_empty() {
+                        let delay = u32::try_from(POINTER_LEAVE_DELAY.as_millis()).unwrap_or(0);
+                        state.pointer_leaves_after_touch(time.wrapping_add(delay));
+                    }
+                    TimeoutAction::Drop
+                },
+            );
+            if let Err(err) = source {
+                tracing::warn!("failed to time the pointer leaving after a touch: {err}");
+            }
         }
     }
 
@@ -751,7 +785,9 @@ impl BuntState {
             }
         }
         if finger.route == Route::Client {
-            // 터치와 마우스 동기화: 첫 손가락이 닿은 자리로 포인터를 옮긴다 (pointer_follows_touch)
+            // 터치와 마우스 동기화: 첫 손가락이 닿은 자리로 포인터를 옮긴다 (pointer_follows_touch). 앞서 잰
+            // 빼내기는 버린다
+            self.touch.leave_turn += 1;
             if self.touch.fingers.is_empty() {
                 self.pointer_follows_touch(pos, finger.focus.clone(), time);
             }
