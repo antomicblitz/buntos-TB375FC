@@ -20,6 +20,7 @@ use smithay::{
     desktop::{PopupGrab, PopupUngrabStrategy, WindowSurfaceType, layer_map_for_output},
     input::{
         Seat, SeatHandler,
+        pointer::MotionEvent as PointerMotionEvent,
         touch::{
             DownEvent, GrabStartData, MotionEvent, OrientationEvent, ShapeEvent, TouchGrab,
             TouchHandle, TouchInnerHandle, TouchTarget, UpEvent,
@@ -216,6 +217,9 @@ pub struct Touch {
     pointer_idle: bool,
     /// 열린 팝업 메뉴의 그랩 (state.rs의 XdgShellHandler::grab). 손가락으로 그 밖을 누르면 닫는다
     popup_grab: Option<PopupGrab<BuntState>>,
+    /// 첫 손가락이 닿을 때 포인터를 그 자리로 옮겨 그 아래 표면에 들여보냈다(pointer_follows_touch). 마지막 손가락을
+    /// 뗀 프레임 뒤에 포인터를 앱에서 빼낸다(pointer_leaves_after_touch)
+    pointer_follows: bool,
 }
 
 impl Touch {
@@ -616,10 +620,73 @@ impl BuntState {
     }
 
     /// 장치가 한 번에 잰 손가락들의 끝. 그사이 이벤트를 받은 앱에 wl_touch.frame을 보낸다
-    pub(crate) fn on_touch_frame<I: InputBackend>(&mut self, _event: I::TouchFrameEvent) {
+    pub(crate) fn on_touch_frame<I: InputBackend>(&mut self, event: I::TouchFrameEvent) {
         if let Some(touch) = self.seat.get_touch() {
             touch.frame(self);
         }
+        // 마지막 손가락을 뗀 프레임을 보낸 뒤에 포인터를 앱에서 빼낸다. 앱은 wl_touch.frame에서 떼기를 처리하므로
+        // 그보다 먼저 빼내면 떼기 뒤의 호환 마우스 이벤트가 hover를 다시 남긴다
+        if self.touch.fingers.is_empty() {
+            self.pointer_leaves_after_touch(event.time_msec());
+        }
+    }
+
+    /// 터치와 마우스 동기화 (첫 손가락이 닿았다). 포인터를 손가락 자리 `pos`로 옮기고 그 아래 표면 `focus`에 들여보낸다.
+    /// 그래야 손가락을 쓴 뒤 마우스를 움직이지 않고 누르거나 굴려도 마지막으로 만진 자리에 간다(Windows, ChromeOS와 같다).
+    /// 전에는 포인터가 옛 자리에 남아, 터치로 다른 곳을 만진 뒤 마우스 단추를 누르면 옛 자리(예: 영상의 재생 단추)가
+    /// 눌렸고, 옛 자리의 hover도 그대로 남았다. 커서는 그리지 않는다(input_mode.rs의 cursor_shown, 손가락을 쓰면 숨는다).
+    ///
+    /// 사람의 손가락만 이 길로 온다. 에이전트의 포인터(agent.rs의 pointer_moved)와 사람 우선 규칙(agent_guard.rs)은
+    /// 건드리지 않는다. 포인터가 잡혀 있으면(메뉴, 끌기) 잡기에 맡기고 옮기지 않는다
+    fn pointer_follows_touch(
+        &mut self,
+        pos: Point<f64, Logical>,
+        focus: Option<(WlSurface, Point<f64, Logical>)>,
+        time: u32,
+    ) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if pointer.is_grabbed() {
+            return;
+        }
+        pointer.motion(
+            self,
+            focus,
+            &PointerMotionEvent {
+                location: pos,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
+        self.touch.pointer_follows = true;
+    }
+
+    /// 터치와 마우스 동기화 (마지막 손가락을 뗐다). 포인터는 손가락을 뗀 자리에 두고 앱에서만 빼낸다(wl_pointer.leave).
+    /// 앱은 손가락으로 누른 단추에 호환 마우스 이벤트로 hover를 남기는데(Firefox는 마우스를 움직일 때까지 둔다), 포인터가
+    /// 떠나면 지운다. 그래서 손가락을 뗀 뒤 단추가 눌린 채(밝은 채) 남지 않는다. 마우스를 움직이거나 누르면 그 자리에서
+    /// 다시 들어간다(input.rs의 pointer_reenters)
+    fn pointer_leaves_after_touch(&mut self, time: u32) {
+        if !std::mem::take(&mut self.touch.pointer_follows) {
+            return;
+        }
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if pointer.is_grabbed() {
+            return;
+        }
+        pointer.motion(
+            self,
+            None,
+            &PointerMotionEvent {
+                location: pointer.current_location(),
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            },
+        );
+        pointer.frame(self);
     }
 
     /// 터치 장치의 자리를 터치 화면의 전역 논리 좌표로 바꾼다
@@ -684,6 +751,10 @@ impl BuntState {
             }
         }
         if finger.route == Route::Client {
+            // 터치와 마우스 동기화: 첫 손가락이 닿은 자리로 포인터를 옮긴다 (pointer_follows_touch)
+            if self.touch.fingers.is_empty() {
+                self.pointer_follows_touch(pos, finger.focus.clone(), time);
+            }
             touch.down(
                 self,
                 finger.focus.clone(),
