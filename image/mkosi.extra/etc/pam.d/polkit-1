@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# 관리자 인증 창(polkit). polkitd가 /usr/lib/pam.d/polkit-1에 둔 설정을 덮어 얼굴 확인(ADR-016 3단계, face/pam)을
+# 더했다. 줄의 뜻은 같은 디렉터리의 sudo를 본다. 얼굴은 시스템 설정의 얼굴 인식 › 쓰는 곳에서 "관리자 인증"을 켰을
+# 때만 쓴다(처음에는 꺼져 있다). 소켓 도우미(polkit-agent-helper@.service)는 갇혀 있지만 시스템 버스(AF_UNIX)에는 닿는다
+
+#%PAM-1.0
+
+auth       [success=done default=ignore]   pam_buntos_face.so purpose=admin
+@include common-auth
+auth       optional   pam_buntos_face.so note-password
+@include common-account
+@include common-password
+session       required   pam_env.so readenv=1 user_readenv=0
+@include common-session-noninteractive

@@ -60,7 +60,7 @@
 | 셸(`shell/src/face.rs`) | 메뉴 막대의 카메라 표시(`CameraInUse`, `CameraPurpose`), 로그인마다 한 번 `NotePassword`(셸이 세션 안에서 다시 떠도 부르지 않는다. PAM 모듈이 붙으면 로그인의 암호 인증이 알린다), `WatchRequests`로 확인 판과 인증 창의 얼굴 표시 |
 | 시스템 설정(`settings/src/pages/face.rs`) | 사용자 및 그룹의 얼굴 인식 묶음: 등록, 추가 모습, 지우기, 쓰는 곳, 시험 |
 | 잠금 화면(`greeter/src/lock/face.rs`) | 화면을 깨우거나 잠자기에서 깨면 `StartVerify("unlock")`, 잠들려 하면 `CancelVerify`, 암호로 풀면 `NotePassword` |
-| PAM 모듈 | (3단계, 아직 없다) sudo와 관리자 인증 |
+| PAM 모듈 [`pam_buntos_face`](../pam/README.md) | sudo와 관리자 인증(polkit): root로 `StartVerifyFor(user, "sudo"·"admin")`, 암호로 통과하면 `NotePasswordFor(user)` |
 
 ## 인터페이스 `org.buntos.Face1` (`/org/buntos/Face1`)
 
@@ -89,6 +89,8 @@
 | `DeleteAll(s password)` | 얼굴 정보를 모두 지운다 |
 | `StartVerify(s purpose) → s session` | 한 번 확인한다. `purpose`는 `test`(시스템 설정)나 `unlock`(잠금 화면) |
 | `CancelVerify(s session)` | 확인을 그만두고 카메라를 끈다 |
+| `StartVerifyFor(s user, s purpose) → s session` | root만: `user`의 얼굴을 한 번 확인한다. `purpose`는 `sudo`나 `admin`. PAM 모듈이 부른다. 쓰는 곳 설정과 규칙은 `StartVerify`와 같고, 상태는 부른 모듈에 `VerifyStatus`로, 그 사용자의 셸에 `RequestStatus`로 간다 |
+| `NotePasswordFor(s user)` | root만: `user`가 방금 암호로 sudo나 관리자 인증을 통과했다. 규칙의 시계를 되돌린다 |
 | `NotePassword()` | 이 사용자가 방금 암호로 인증했다고 알린다(셸 시작, 암호로 푼 잠금 화면). 규칙의 시계를 되돌린다 |
 | `WatchRequests()` | 이 사용자에게 오는 다른 프로그램의 확인(sudo, 관리자 인증)을 `RequestStatus`로 받는다. 셸이 부른다 |
 
