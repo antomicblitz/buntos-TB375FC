@@ -226,10 +226,10 @@ pub struct Touch {
     pointer_idle: bool,
     /// 열린 팝업 메뉴의 그랩 (state.rs의 XdgShellHandler::grab). 손가락으로 그 밖을 누르면 닫는다
     popup_grab: Option<PopupGrab<BuntState>>,
-    /// 첫 손가락이 닿을 때 포인터를 그 자리로 옮겨 그 아래 표면에 들여보냈다(pointer_follows_touch). 마지막 손가락을
-    /// 뗀 뒤 POINTER_LEAVE_DELAY가 지나면 포인터를 앱에서 빼낸다(pointer_leaves_after_touch). 그사이 사람이 포인터
-    /// 장치를 쓰면(stop_following) 빼내지 않는다
-    pointer_follows: bool,
+    /// 터치와 마우스 동기화: 손가락을 다 뗀 뒤 포인터를 둘 자리. 첫 손가락이 닿을 때 그 자리로 정하고 포인터를 그 아래
+    /// 표면에 들여보낸다(pointer_follows_touch). 마지막 손가락을 뗀 자리로 고치고, POINTER_LEAVE_DELAY 뒤에 포인터를
+    /// 그 자리로 옮겨 앱에서 빼낸다(pointer_leaves_after_touch). 그사이 사람이 포인터 장치를 쓰면(stop_following) 버린다
+    follow: Option<Point<f64, Logical>>,
     /// 빼내기를 잰 차례. 손가락이 다시 닿으면 늘어 앞서 잰 빼내기를 버린다
     leave_turn: u64,
 }
@@ -270,7 +270,7 @@ impl Touch {
 
     /// 포인터를 손가락에 맞춰 둔 것을 그만둔다: 포인터 장치를 썼으니 손가락을 뗀 뒤 포인터를 앱에서 빼내지 않는다
     pub fn stop_following(&mut self) {
-        self.pointer_follows = false;
+        self.follow = None;
     }
 
     /// 손가락이 막대 `on`(막대가 아니면 None)을 눌렀다. 손가락으로 꺼내 둔 다른 막대는 놓고, 누른 막대가 꺼내 둔 막대면
@@ -645,7 +645,7 @@ impl BuntState {
         // 마지막 손가락을 뗀 프레임 뒤 조금 있다가 포인터를 앱에서 빼낸다. 앱은 wl_touch.frame에서 떼기를 처리하고
         // 그 뒤에 호환 마우스 이벤트로 hover를 남기므로(Firefox는 떼기 뒤 50ms쯤에 남겼다, TB375FC) 바로 빼내면 hover가
         // 다시 남는다
-        if self.touch.fingers.is_empty() && self.touch.pointer_follows {
+        if self.touch.fingers.is_empty() && self.touch.follow.is_some() {
             self.touch.leave_turn += 1;
             let turn = self.touch.leave_turn;
             let time = event.time_msec();
@@ -671,7 +671,7 @@ impl BuntState {
     /// 눌렸고, 옛 자리의 hover도 그대로 남았다. 커서는 그리지 않는다(input_mode.rs의 cursor_shown, 손가락을 쓰면 숨는다).
     ///
     /// 사람의 손가락만 이 길로 온다. 에이전트의 포인터(agent.rs의 pointer_moved)와 사람 우선 규칙(agent_guard.rs)은
-    /// 건드리지 않는다. 포인터가 잡혀 있으면(메뉴, 끌기) 잡기에 맡기고 옮기지 않는다
+    /// 건드리지 않는다. 포인터가 잡혀 있으면(메뉴, 끌기) 지금은 잡기에 맡기고 옮기지 않는다. 손가락을 뗀 뒤에 다시 본다
     fn pointer_follows_touch(
         &mut self,
         pos: Point<f64, Logical>,
@@ -694,28 +694,44 @@ impl BuntState {
             },
         );
         pointer.frame(self);
-        self.touch.pointer_follows = true;
     }
 
     /// 터치와 마우스 동기화 (마지막 손가락을 뗐다). 포인터는 손가락을 뗀 자리에 두고 앱에서만 빼낸다(wl_pointer.leave).
     /// 앱은 손가락으로 누른 단추에 호환 마우스 이벤트로 hover를 남기는데(Firefox는 마우스를 움직일 때까지 둔다), 포인터가
     /// 떠나면 지운다. 그래서 손가락을 뗀 뒤 단추가 눌린 채(밝은 채) 남지 않는다. 마우스를 움직이거나 누르면 그 자리에서
     /// 다시 들어간다(input.rs의 pointer_reenters)
+    ///
+    /// 손가락으로 연 메뉴(GTK 팝오버, 예: 메뉴 막대 시계의 알림 센터)는 포인터를 잡는다(state.rs의 grab). 같은 앱의 다른
+    /// 표면(바탕화면)을 누르면 앱이 스스로 메뉴를 닫는데(touch.rs의 close_menus_outside는 같은 앱이라 두었다), smithay는
+    /// 끝난 메뉴의 포인터 잡기를 다음 포인터 이벤트에야 풀고 그 움직임을 버린다. 그래서 전에는 포인터가 메뉴를 연 시계에
+    /// 남아 시계의 hover가 지워지지 않았고, 마우스를 움직이면 커서가 시계에서 나타났다(TB375FC, 사람이 영상으로 알림).
+    /// 끝난 메뉴의 잡기는 여기서 먼저 푼다. 다른 잡기(끌기, 창 옮기기, 아직 열린 메뉴)는 그대로 둔다
     fn pointer_leaves_after_touch(&mut self, time: u32) {
-        if !std::mem::take(&mut self.touch.pointer_follows) {
+        let Some(pos) = self.touch.follow.take() else {
             return;
-        }
+        };
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
         if pointer.is_grabbed() {
-            return;
+            let ended_menu = self.touch.popup_grab.as_ref().is_some_and(|grab| {
+                grab.has_ended()
+                    && (pointer.has_grab(grab.serial())
+                        || grab
+                            .previous_serial()
+                            .is_some_and(|serial| pointer.has_grab(serial)))
+            });
+            if !ended_menu {
+                return;
+            }
+            self.touch.popup_grab = None;
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
         }
         pointer.motion(
             self,
             None,
             &PointerMotionEvent {
-                location: pointer.current_location(),
+                location: pos,
                 serial: SERIAL_COUNTER.next_serial(),
                 time,
             },
@@ -789,6 +805,7 @@ impl BuntState {
             // 빼내기는 버린다
             self.touch.leave_turn += 1;
             if self.touch.fingers.is_empty() {
+                self.touch.follow = Some(pos);
                 self.pointer_follows_touch(pos, finger.focus.clone(), time);
             }
             touch.down(
@@ -901,6 +918,10 @@ impl BuntState {
         };
         let finger = self.touch.fingers.remove(index);
         self.forget_swipe(slot);
+        // 포인터는 마지막 손가락을 뗀 자리에 둔다 (pointer_leaves_after_touch)
+        if self.touch.fingers.is_empty() && self.touch.follow.is_some() {
+            self.touch.follow = Some(finger.position);
+        }
         match finger.route {
             Route::Screenshot => self.screenshot_touch_up(finger.position),
             Route::Client => self.note_release(finger.position),
