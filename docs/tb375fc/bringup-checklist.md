@@ -441,7 +441,7 @@ fastboot flash init_boot <패치한 이미지>
     evtest
     ```
 
-5. [ ] 길게 누름 리셋을 본다. 전원+볼륨 올림을 길게 누르면 리셋되고 전원만으로는 되지 않아야 한다(보드는 모드 2, 시간 0. STRUP_CON11 `0xa0e` bit 2, STRUP_CON12 `0xa0f`). 문제가 있으면 `keys`의 `mediatek,long-press-mode`를 1(전원만)로 바꾼다. 8절의 되돌리는 길이 이 리셋이다.
+5. [x] 길게 누름 리셋을 본다(2026-12-06, 커널이 멈춘 상태에서 사람이 전원+볼륨 올림으로 리셋했다. 전원만 10초는 커널이 처리해 듣지 않았다). 전원+볼륨 올림을 길게 누르면 리셋되고 전원만으로는 되지 않아야 한다(보드는 모드 2, 시간 0. STRUP_CON11 `0xa0e` bit 2, STRUP_CON12 `0xa0f`). 문제가 있으면 `keys`의 `mediatek,long-press-mode`를 1(전원만)로 바꾼다. 8절의 되돌리는 길이 이 리셋이다.
 6. [x] `TOP_TRAP`과 VEMC 필드를 읽는다(2026-11-03. `TOP_TRAP` 0, VOSEL 6, VOCAL 5).
 
     ```bash
@@ -512,7 +512,7 @@ mtu3·xsphy, 보드 `dr_mode = "peripheral"`, configfs ACM + NCM이다. 2026-11-
     ```
 
 4. [x] 네트워크를 본다(2026-11-03. 맥의 `en9`가 172.16.42.2를 받고 ping과 telnet이 된다). 기기는 172.16.42.1/24, 호스트는 DHCP로 172.16.42.2를 받는다. initramfs에서는 `buntos.telnet=1`이면 telnetd가 뜬다. 옵션은 [init](../../bsp/lenovo-tb375fc/initramfs/init) 머리말에 있다.
-5. [ ] 속도를 본다. USB3는 PS5170 리드라이버가 있어야 해 그 드라이버 전에는 HS로만 붙는다(설계안 4절). SS가 흔들리면 벤더가 MT6897에만 넣는 U3 RX CDR 값부터 본다(U3 포트 `+0x408`의 [23:16] `RG_XTP_LN0_RX_CDR_RESERVE` = 0x8).
+5. [x] 속도를 본다(2026-12-06, 커널 #367). 이 기기에는 PS5170이 없다: 켜기 핀(GPIO16)과 MT6363 VS 투표를 순정처럼 맞춰도 I2C2(100k·400k·1M)에서 아무 주소도 응답하지 않고, 순정 커널 기록 7번 부팅 모두 `ps5170 is not exits`다. SuperSpeed 선은 SoC 안의 USB/DP 선택기(GPIO 블록 0x10005600, 순정 `usb-dp-selector`, 판 2)가 고른다. 리셋 값 0에서는 SS 링크가 상대를 찾지 못해 늘 HS로 내려갔다. 순정 `usb_dp_selector.ko`를 디스어셈블해 값을 얻었다: USB 경로 0x13, 뒤집은 플러그 18번 비트(판 1은 11번), DP는 19번. 패치 0258이 이것을 Type-C 방향 스위치로 등록하고, 시험 층이 커넥터 port@1과 잇는다. 맥과 풀기능 C-to-C 케이블에서 정방향·뒤집힘, 꽂은 채 부팅과 꽂고 뽑기 모두 super-speed(맥 쪽 5 Gbit/s)이고, USB 망으로 300 MB를 약 2초에 보냈다. TCPC는 선택기를 방향 스위치로 찾으므로 선택기 모듈이 없으면 프로브가 미뤄진다(`modprobe.d`의 softdep). 앞서 만든 PS5170 드라이버 초안은 `.handoff/tb375fc-usb3/`에 남겼다(칩이 있는 판용). 못 본 것: 호스트 쪽 USB 3 기기
 6. [ ] U2 INTR_CAL을 본다(2026-11-03. LK 값과 efuse 값이 하나 다르다. HS 열거는 된다. 신호 품질을 볼 때 다시 본다). `0x11e40330`의 [29:24]를 읽어 LK가 둔 값을 적고, 4절 9번의 efuse 값과 견준다. 다르면 xsphy MT6897 꼴(칸과 nvmem)을 만든다.
 7. [x] eye 값을 본다(2026-11-03. 맞다). `0x11e40304`의 [14:12] = 7, [10:8] = 3인지 본다.
 
