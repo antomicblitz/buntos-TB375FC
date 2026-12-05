@@ -57,10 +57,10 @@
 
 | 프로그램 | 부르는 것 |
 |---|---|
-| 셸(`shell/src/face.rs`) | 메뉴 막대의 카메라 표시(`CameraInUse`, `CameraPurpose`), 로그인마다 한 번 `NotePassword`(셸이 세션 안에서 다시 떠도 부르지 않는다. 2단계에서는 로그인의 PAM 모듈이 알린다), `WatchRequests`로 확인 판과 인증 창의 얼굴 표시 |
+| 셸(`shell/src/face.rs`) | 메뉴 막대의 카메라 표시(`CameraInUse`, `CameraPurpose`), 로그인마다 한 번 `NotePassword`(셸이 세션 안에서 다시 떠도 부르지 않는다. PAM 모듈이 붙으면 로그인의 암호 인증이 알린다), `WatchRequests`로 확인 판과 인증 창의 얼굴 표시 |
 | 시스템 설정(`settings/src/pages/face.rs`) | 사용자 및 그룹의 얼굴 인식 묶음: 등록, 추가 모습, 지우기, 쓰는 곳, 시험 |
 | 잠금 화면(`greeter/src/lock/face.rs`) | 화면을 깨우거나 잠자기에서 깨면 `StartVerify("unlock")`, 잠들려 하면 `CancelVerify`, 암호로 풀면 `NotePassword` |
-| PAM 모듈 | (2단계) sudo와 관리자 인증 |
+| PAM 모듈 | (3단계, 아직 없다) sudo와 관리자 인증 |
 
 ## 인터페이스 `org.buntos.Face1` (`/org/buntos/Face1`)
 
