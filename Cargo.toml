@@ -3,7 +3,7 @@
 
 [workspace]
 resolver = "3"
-members = ["access", "agent", "comp", "face/faced", "face/glyph", "greeter", "i18n", "keyboard", "packages", "settings", "shell", "sound"]
+members = ["access", "agent", "comp", "face/faced", "face/glyph", "face/pam", "greeter", "i18n", "keyboard", "packages", "settings", "shell", "sound"]
 # 고쳐 쓰는 외부 크레이트(third_party/README.md)는 작업 공간에 넣지 않는다
 exclude = ["third_party"]
 

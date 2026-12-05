@@ -1493,6 +1493,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pam-buntos-face"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "zbus",
+]
+
+[[package]]
 name = "pango"
 version = "0.22.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

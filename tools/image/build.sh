@@ -88,6 +88,10 @@ stage_components() {
 	# 얼굴 확인 서비스 (ADR-016, face/faced). 시스템 버스에서 org.buntos.Face1로 활성화된다. 유닛, D-Bus 설정, PAM
 	# 서비스는 그 크레이트의 data/root에 있다
 	install -D -m 0755 "$target/release/buntos-faced" "$out/stage/usr/libexec/buntos/buntos-faced"
+	# sudo와 관리자 인증의 PAM 모듈(face/pam, ADR-016 3단계). PAM은 다중 아키텍처 디렉터리에서 모듈을 찾는다. 쓰는
+	# PAM 서비스는 image/mkosi.extra/etc/pam.d/{sudo,sudo-i,polkit-1}이다
+	install -D -m 0644 "$target/release/libpam_buntos_face.so" \
+		"$out/stage/usr/lib/$host-linux-gnu/security/pam_buntos_face.so"
 	# 얼굴 인식 엔진(face/engine): 서비스가 자식 프로세스로 띄워 libcamera의 카메라로 얼굴을 찾고 특징을 뽑는다. 이미지와
 	# 같은 Debian 스냅숏의 컨테이너에서 빌드하고, 소스가 그대로면 다시 빌드하지 않는다. 모델 두 파일과 그 라이선스는
 	# OpenCV Zoo에서 받아 sha256을 맞춘 것이다(face/engine/models.sh)
