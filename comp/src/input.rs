@@ -740,7 +740,25 @@ impl BuntState {
     }
 
     fn on_button<I: InputBackend>(&mut self, event: I::PointerButtonEvent) {
+        self.pointer_reenters(event.time_msec());
         let _ = self.press_button(event.button_code(), event.state(), event.time_msec());
+    }
+
+    /// 터치와 마우스 동기화: 손가락을 쓴 뒤 포인터는 마지막으로 만진 자리에 있지만 앱에서 빠져 있다
+    /// (touch.rs의 pointer_leaves_after_touch). 마우스를 움직이지 않고 단추를 누르거나 굴리면 먼저 그 자리의 표면에
+    /// 다시 들여보내, 누르기가 아무 데도 가지 않거나 옛 자리로 가지 않게 한다. 사람의 장치에서 온 단추와 휠만 이 길로
+    /// 온다(에이전트의 누르기는 press_button을 바로 부르고 그 앞에 포인터를 옮긴다)
+    fn pointer_reenters(&mut self, time: u32) {
+        // 사람이 포인터 장치를 썼다. 손가락을 뗀 뒤의 빼내기(touch.rs)를 하지 않는다
+        self.touch.stop_following();
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if pointer.is_grabbed() || pointer.current_focus().is_some() {
+            return;
+        }
+        // 자리가 같으므로 손가락으로 꺼낸 막대는 그대로다 (pointer_moved는 자리가 바뀔 때만 막대를 포인터에 맡긴다)
+        self.pointer_moved(pointer.current_location(), time);
     }
 
     /// 포인터 단추 하나. 누르면 그 아래의 창이나 키보드를 받는 레이어에 포커스를 준다
@@ -829,6 +847,7 @@ impl BuntState {
     }
 
     fn on_axis<I: InputBackend>(&mut self, event: I::PointerAxisEvent) {
+        self.pointer_reenters(event.time_msec());
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
