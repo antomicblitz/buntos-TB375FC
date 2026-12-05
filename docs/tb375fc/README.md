@@ -15,8 +15,8 @@
 | [lk-kernel-tree.md](lk-kernel-tree.md) | 순정 LK가 커널 장치 트리에 요구하는 것(코드로 읽음, 기기 미확인): 시험 커널을 그만두고 LK가 우리 트리를 넘기게 하는 길 |
 | [porting-materials.md](porting-materials.md) | 포팅 재료 조사: 블록마다 가까운 업스트림 드라이버, 공개 벤더 소스, 포팅 크기, 업스트림 판, 부트 체인과 복구 |
 | [wifi-soc7_0.md](wifi-soc7_0.md) | Wi-Fi·Bluetooth(connsys soc7_0, A-die MT6637) 단서 확인, LK 적재, MCU 명령 비교, 포팅 설계 |
-| [video-decode.md](video-decode.md) | 하드웨어 비디오 디코딩의 가능성 조사와 단계 계획: 디코더와 VCP, 벤더 소스, 업스트림, 부트 체인, Firefox로 가는 길(코드 없음, 기기는 읽기만) |
-| [camera.md](camera.md) | 앞 카메라 조사와 단계 계획: 센서 확인(SC820CS), 전원과 제어 줄, seninf·camsv, 벤더 소스와 업스트림, libcamera 소프트 ISP까지 |
+| [video-decode.md](video-decode.md) | 하드웨어 비디오 디코딩의 조사와 단계 계획, 기기 결과: 디코더와 VCP, 벤더 소스, 업스트림, 부트 체인. 커널 stateful V4L2 디코더와 VA-API 드라이버를 만들어 Firefox가 VP9을 하드웨어로 재생한다(1~4단계, 2026-11-18) |
+| [camera.md](camera.md) | 앞 카메라 조사와 단계 계획, 기기 결과: 센서 확인(SC820CS), 전원과 제어 줄, seninf·camsv, 벤더 소스와 업스트림, libcamera 소프트 ISP까지. 5단계까지 기기에서 돌아 앞 카메라가 1632×1224 30 fps를 내고 잠금 화면의 얼굴 인식이 이 카메라를 쓴다(2026-11-30) |
 | [community-port.md](community-port.md) | 이 기기의 커뮤니티 mainline 포트 분석: 커밋, 우리 계획과 겹침, 부팅과 기록, 협력할 일 |
 | [pen-investigation.md](pen-investigation.md) | 외부 Fedora·LineageOS 포트에서 수집한 펜 조사 결과: 144 Hz 게이트, 압력은 정상, 가상 접촉(phantom contact), 미해결 과제 |
 | [../hw/lenovo-tb375fc.md](../hw/lenovo-tb375fc.md) | 펌웨어에서 읽은 하드웨어 실측(장치 트리, 부트 이미지, 커널), 중국판·글로벌판 비교 |
