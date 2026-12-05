@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# sudo. Debian sudo의 설정에 얼굴 확인(ADR-016 3단계, face/pam)을 더했다. 얼굴이 맞으면 암호 없이 통과하고(done),
+# 맞지 않거나 어둡거나, 얼굴을 등록하지 않았거나, 시스템 설정에서 sudo에 쓰지 않게 했거나, 서비스가 답하지 않거나,
+# SSH로 들어왔으면 다음 줄의 암호(common-auth)로 넘어간다(default=ignore). 부팅 뒤, 마지막 암호에서 48시간 뒤, 다섯 번
+# 실패한 뒤에는 서비스가 얼굴을 쓰지 않고 암호를 받게 한다. 암호로 통과하면 note-password가 그 시계를 되돌린다.
+# 급히 끌 때는 root로 /etc/buntos/face-pam.off를 만든다
+
+#%PAM-1.0
+
+session    required   pam_limits.so
+
+session    required   pam_env.so readenv=1 user_readenv=0
+session    required   pam_env.so readenv=1 envfile=/etc/default/locale user_readenv=0
+
+auth       [success=done default=ignore]   pam_buntos_face.so purpose=sudo
+@include common-auth
+auth       optional   pam_buntos_face.so note-password
+@include common-account
+@include common-session-noninteractive

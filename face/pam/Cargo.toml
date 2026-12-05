@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 buntOS contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "pam-buntos-face"
+description = "PAM module that asks buntos-faced to recognize the user's face (sudo, administrator authentication)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# PAM이 dlopen으로 읽는 모듈 pam_buntos_face.so (tools/image/build.sh가 이 이름으로 넣는다)
+name = "pam_buntos_face"
+crate-type = ["cdylib"]
+
+[dependencies]
+libc = "0.2"
+# 얼굴 확인 서비스(face/faced)에 시스템 버스로 묻는다. PAM은 막히는 호출이라 막히는 API를 쓴다
+zbus = "5"
