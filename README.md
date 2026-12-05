@@ -79,7 +79,7 @@ These were tested on the device.
 ## Not done yet
 
 - **Input and ports:**
-  - Pen input on the desktop: the compositor does not use pen events yet, and the pen reports nothing at 144 Hz. An outside contributor's findings on the pen are in [docs/tb375fc/pen-investigation.md](docs/tb375fc/pen-investigation.md).
+  - Pen input on the desktop: the compositor does not use pen events yet. At 144 Hz the pen reports nothing, and this is a hardware limit rather than a driver bug: the pen controller needs a minimum time to process each pen scan, and at 144 Hz the panel changes frames faster than that. Other systems on this tablet have the same limit and work around it by running at 120 Hz while the pen is in use: the stock Lenovo software is reported to drop the display to 120 Hz when it detects the pen hovering, and on LineageOS the pen only works with the refresh rate set to 120 Hz. A buntOS fix would follow the same approach. An outside contributor's findings on the pen are in [docs/tb375fc/pen-investigation.md](docs/tb375fc/pen-investigation.md).
   - USB-C headphones, USB host mode and DisplayPort Alt Mode.
 - **Sensors and media:**
   - The rear camera and the fingerprint reader.
