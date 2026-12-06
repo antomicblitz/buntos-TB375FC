@@ -1806,8 +1806,14 @@ impl WlrLayerShellHandler for BuntState {
         else {
             return;
         };
+        let layer = LayerSurface::new(surface, namespace);
+        if wl_output.is_none() {
+            layer
+                .user_data()
+                .insert_if_missing_threadsafe(|| FollowsPrimary);
+        }
         let mut map = layer_map_for_output(&output);
-        if let Err(err) = map.map_layer(&LayerSurface::new(surface, namespace)) {
+        if let Err(err) = map.map_layer(&layer) {
             tracing::warn!("failed to map layer surface: {err}");
         }
     }
@@ -2285,6 +2291,8 @@ impl BuntState {
                 refresh,
             } => self.set_output_mode(&name, width, height, refresh),
             Request::OutputScale { name, scale } => self.set_output_scale(&name, scale),
+            Request::OutputPosition { name, x, y } => self.set_output_position(&name, x, y),
+            Request::PrimaryOutput { name } => self.set_primary_output(&name),
             Request::KeyboardRepeat { delay, rate } => self.set_keyboard_repeat(delay, rate),
             Request::ToggleCapsLock => self.toggle_caps_lock(),
             Request::Panels(panels) => self.set_panels(panels),
@@ -2486,6 +2494,14 @@ delegate_fractional_scale!(BuntState);
 /// 표면에 버퍼가 붙어 화면에 보이는지
 fn has_buffer(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
+}
+
+/// 출력을 고르지 않고 만든 레이어 표면(메뉴 막대, Dock)의 표시. 주 디스플레이를 따라 옮겨 간다 (udev.rs의
+/// arrange_outputs)
+pub struct FollowsPrimary;
+
+pub fn follows_primary(layer: &LayerSurface) -> bool {
+    layer.user_data().get::<FollowsPrimary>().is_some()
 }
 
 #[cfg(test)]
