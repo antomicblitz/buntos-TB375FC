@@ -138,6 +138,18 @@ impl Default for Reveal {
 }
 
 impl Reveal {
+    /// 다른 화면에서 막 옮겨 온 막대: 숨은 자리에서 올라오기 시작한다. 앞의 창 때문에 숨어야 하는 화면이면
+    /// 바로 숨기지 않고 포인터가 떠난 뒤 숨는다 (그래서 이미 덮인 것으로 둔다)
+    pub fn arriving(now: Instant) -> Self {
+        Self {
+            from: 0.0,
+            shown: true,
+            since: Some(now),
+            left_at: None,
+            covered: true,
+        }
+    }
+
     pub fn shown(&self) -> bool {
         self.shown
     }
@@ -288,6 +300,20 @@ pub fn reserve(area: &mut Rectangle<i32, Logical>, edge: Edge, amount: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_arriving_bar_slides_up_and_waits_before_hiding() {
+        let start = Instant::now();
+        let mut reveal = Reveal::arriving(start);
+        assert!(reveal.value(start) < 0.01);
+        assert!(reveal.sliding(start));
+        let later = start + SLIDE;
+        assert!((reveal.value(later) - 1.0).abs() < 1e-9);
+        // 덮인 화면이라도 바로 숨지 않고 포인터가 떠난 뒤 HIDE_DELAY를 기다린다
+        let at = decide(&mut reveal, input(true, false, false), later);
+        assert_eq!(at, Some(later + HIDE_DELAY));
+        assert!(reveal.shown());
+    }
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (w, h).into())

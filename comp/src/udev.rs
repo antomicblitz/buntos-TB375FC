@@ -46,7 +46,7 @@ use smithay::{
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
     desktop::{
-        LayerSurface, layer_map_for_output,
+        LayerSurface, Window, layer_map_for_output,
         space::space_render_elements,
         utils::{
             send_frames_surface_tree, surface_primary_scanout_output,
@@ -1163,12 +1163,50 @@ impl BuntState {
             })
             .collect();
         let placed = layout::arrange(&items);
+        // 화면이 옮겨 가면 그 위의 창도 함께 옮긴다 (macOS). 화면마다 옮긴 만큼을 잰다
+        let windows: Vec<(Window, Option<Output>)> = self
+            .space
+            .elements()
+            .map(|window| {
+                let output = self
+                    .space
+                    .element_geometry(window)
+                    .and_then(|geo| self.output_for(geo));
+                (window.clone(), output)
+            })
+            .collect();
+        let shifts: Vec<(Output, Point<i32, Logical>)> = outputs
+            .iter()
+            .zip(&placed)
+            .filter_map(|(output, (_, location))| {
+                let old = self.space.output_geometry(output)?.loc;
+                Some((output.clone(), Point::from(*location) - old))
+            })
+            .collect();
         for output in &outputs {
             self.space.unmap_output(output);
         }
         for (output, (_, location)) in outputs.iter().zip(&placed) {
             output.change_current_state(None, None, None, Some((*location).into()));
             self.space.map_output(output, *location);
+        }
+        let mut moved = false;
+        for (window, output) in &windows {
+            let Some((_, shift)) = shifts.iter().find(|(shifted, shift)| {
+                Some(shifted) == output.as_ref() && *shift != Point::default()
+            }) else {
+                continue;
+            };
+            if let Some(loc) = self.space.element_location(window) {
+                self.space.map_element(window.clone(), loc + *shift, false);
+                moved = true;
+            }
+        }
+        // map_element는 옮긴 창을 맨 위로 올린다. 원래 쌓인 순서대로 다시 올린다
+        if moved {
+            for (window, _) in &windows {
+                self.space.raise_element(window, false);
+            }
         }
         let primary_output = outputs[0].clone();
         for output in &outputs[1..] {
