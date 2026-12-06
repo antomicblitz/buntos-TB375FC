@@ -81,6 +81,7 @@ fn bar_window(
         window.set_anchor(edge, true);
     }
     window.auto_exclusive_zone_enable();
+    register_bar(&window);
 
     let start = gtk::Box::builder().spacing(2).build();
     start.append(&logo_menu(tr));
@@ -490,6 +491,102 @@ impl HoverSwitch {
                 });
             }
         });
+    }
+}
+
+thread_local! {
+    /// 화면마다 둔 메뉴 막대 창
+    static BARS: RefCell<Vec<glib::WeakRef<gtk::ApplicationWindow>>> = RefCell::default();
+}
+
+fn register_bar(window: &gtk::ApplicationWindow) {
+    BARS.with(|bars| {
+        let mut bars = bars.borrow_mut();
+        bars.retain(|bar| bar.upgrade().is_some());
+        bars.push(window.downgrade());
+    });
+    // 메뉴가 닫히면 다른 화면의 막대 항목을 눌러서 닫힌 것인지 본다. 앱 메뉴 항목은 나중에 붙으므로 포인터가 막대에
+    // 들어올 때마다 새 단추를 찾는다 (HoverSwitch와 같다)
+    let watched: Rc<RefCell<Vec<glib::WeakRef<gtk::MenuButton>>>> = Rc::default();
+    let watch = {
+        let window = window.downgrade();
+        move || {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let mut found = Vec::new();
+            menu_buttons(window.upcast_ref(), &mut found);
+            let mut watched = watched.borrow_mut();
+            watched.retain(|known| known.upgrade().is_some());
+            for button in found {
+                if watched
+                    .iter()
+                    .any(|known| known.upgrade().as_ref() == Some(&button))
+                {
+                    continue;
+                }
+                watched.push(button.downgrade());
+                button.connect_active_notify(|button| {
+                    if !button.is_active() {
+                        let closed = button.clone();
+                        glib::idle_add_local_once(move || switch_across_bars(&closed));
+                    }
+                });
+            }
+        }
+    };
+    let watch = Rc::new(watch);
+    let on_map = watch.clone();
+    window.connect_map(move |_| on_map());
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_enter(move |_, _, _| watch());
+    window.add_controller(motion);
+}
+
+/// 열린 메뉴가 닫혔는데 그때 포인터가 다른 화면의 메뉴 막대 항목을 누르고 있으면 그 항목의 메뉴를 연다. 메뉴는
+/// 누른 화면에 뜨고 두 화면에 함께 열려 있지 않는다(macOS). GTK는 열린 메뉴 밖을 누르면 그 메뉴만 닫고 누르기를
+/// 버린다(popups.rs). 같은 막대 안에서는 포인터를 옮기기만 해도 바뀐다(HoverSwitch)
+fn switch_across_bars(closed: &gtk::MenuButton) {
+    let bars: Vec<gtk::ApplicationWindow> = BARS.with(|bars| {
+        bars.borrow()
+            .iter()
+            .filter_map(|bar| bar.upgrade())
+            .collect()
+    });
+    if bars
+        .iter()
+        .any(|bar| open_menu_button(bar.upcast_ref()).is_some())
+    {
+        return;
+    }
+    let from = closed.root();
+    let Some(pointer) = gtk::gdk::Display::default()
+        .and_then(|display| display.default_seat())
+        .and_then(|seat| seat.pointer())
+    else {
+        return;
+    };
+    for bar in bars {
+        if from.as_ref().map(|root| root.upcast_ref::<gtk::Widget>()) == Some(bar.upcast_ref()) {
+            continue;
+        }
+        let Some((x, y, state)) = bar
+            .surface()
+            .and_then(|surface| surface.device_position(&pointer))
+        else {
+            continue;
+        };
+        if !state.contains(gtk::gdk::ModifierType::BUTTON1_MASK) {
+            continue;
+        }
+        let target = bar
+            .pick(x, y, gtk::PickFlags::DEFAULT)
+            .and_then(|widget| widget.ancestor(gtk::MenuButton::static_type()))
+            .and_then(|widget| widget.downcast::<gtk::MenuButton>().ok());
+        if let Some(target) = target {
+            target.popup();
+        }
+        return;
     }
 }
 

@@ -1684,3 +1684,19 @@ window.touch button.force-quit-close {
   border: 12px solid transparent;
   background-clip: padding-box;
 }
+
+/* 메뉴 막대 등의 메뉴가 단추에서 아래로 내려오며 나타난다 (popups.rs의 drop_in) */
+@keyframes menu-drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+popover.drop-in > contents {
+  animation: menu-drop-in var(--duration) ease-out;
+}

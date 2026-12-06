@@ -22,13 +22,26 @@ use gtk4::{self as gtk, prelude::*};
 /// `button`의 메뉴가 뜨기 직전에 떠 있는 다른 팝오버를 닫고 `before`를 부른다. 누르기, `popup()`, 접근성 동작이
 /// 모두 이 길을 지난다(GtkMenuButton의 create-popup)
 pub fn guard_with(button: &gtk::MenuButton, before: impl Fn(&gtk::MenuButton) + 'static) {
+    let watched = std::cell::Cell::new(false);
     button.set_create_popup_func(move |button| {
         match button.popover() {
-            Some(popover) => close_others(&popover),
+            Some(popover) => {
+                close_others(&popover);
+                drop_in(&popover, &watched);
+            }
             None => close_all(),
         }
         before(button);
     });
+}
+
+/// 메뉴가 단추에서 아래로 내려오며 나타난다 (style.css의 menu-drop-in). 닫힐 때 클래스를 떼어 다음에 열 때 다시
+/// 움직이게 한다. `watched`는 닫힘을 한 번만 듣게 한다
+fn drop_in(popover: &gtk::Popover, watched: &std::cell::Cell<bool>) {
+    popover.add_css_class("drop-in");
+    if !watched.replace(true) {
+        popover.connect_closed(|popover| popover.remove_css_class("drop-in"));
+    }
 }
 
 /// [`guard_with`]와 같되 더 할 일이 없다
