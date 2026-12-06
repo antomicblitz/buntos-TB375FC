@@ -149,6 +149,8 @@ struct SecondaryBars {
     /// 커넥터 이름 → 그 화면의 막대
     bars: RefCell<HashMap<String, gtk::ApplicationWindow>>,
     primary: RefCell<Option<String>>,
+    /// OutputsChanged 구독. 셸이 끝날 때까지 둔다
+    subscription: RefCell<Option<gio::SignalSubscriptionId>>,
 }
 
 pub fn follow_secondary_displays(
@@ -171,12 +173,34 @@ pub fn follow_secondary_displays(
         input_sources: input_sources.clone(),
         bars: RefCell::default(),
         primary: RefCell::default(),
+        subscription: RefCell::default(),
     });
+    // 새 화면은 목록에 먼저 들어오고 커넥터 이름은 조금 뒤에 온다(xdg-output). 이름이 오면 다시 맞춘다
+    let watch = |bars: &Rc<SecondaryBars>, monitor: &gtk::gdk::Monitor| {
+        let weak = Rc::downgrade(bars);
+        monitor.connect_notify_local(Some("connector"), move |_, _| {
+            if let Some(bars) = weak.upgrade() {
+                bars.refresh();
+            }
+        });
+    };
+    let monitors = display.monitors();
+    for monitor in (0..monitors.n_items())
+        .filter_map(|index| monitors.item(index)?.downcast::<gtk::gdk::Monitor>().ok())
+    {
+        watch(&bars, &monitor);
+    }
     let weak = Rc::downgrade(&bars);
-    display.monitors().connect_items_changed(move |_, _, _, _| {
-        if let Some(bars) = weak.upgrade() {
-            bars.refresh();
+    monitors.connect_items_changed(move |monitors, position, _, added| {
+        let Some(bars) = weak.upgrade() else {
+            return;
+        };
+        for monitor in (position..position + added)
+            .filter_map(|index| monitors.item(index)?.downcast::<gtk::gdk::Monitor>().ok())
+        {
+            watch(&bars, &monitor);
         }
+        bars.refresh();
     });
     gio::DBusProxy::for_bus(
         gio::BusType::Session,
@@ -194,18 +218,19 @@ pub fn follow_secondary_displays(
                     return;
                 }
             };
+            // 프록시의 g-signal로는 이 신호가 오지 않았다(기기에서 확인). 연결에 직접 구독한다
             let target = bars.clone();
-            proxy.connect_local("g-signal", false, move |values| {
-                let signal = values.get(2).and_then(|value| value.get::<String>().ok());
-                if signal.as_deref() == Some("OutputsChanged")
-                    && let Some(proxy) = values
-                        .first()
-                        .and_then(|value| value.get::<gio::DBusProxy>().ok())
-                {
-                    target.read_primary(&proxy);
-                }
-                None
-            });
+            let signal_proxy = proxy.clone();
+            let subscription = proxy.connection().signal_subscribe(
+                Some(COMPOSITOR_NAME),
+                Some(COMPOSITOR_INTERFACE),
+                Some("OutputsChanged"),
+                Some(COMPOSITOR_PATH),
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |_, _, _, _, _, _| target.read_primary(&signal_proxy),
+            );
+            bars.subscription.replace(Some(subscription));
             let target = bars.clone();
             proxy.connect_notify_local(Some("g-name-owner"), move |proxy, _| {
                 target.read_primary(proxy);
