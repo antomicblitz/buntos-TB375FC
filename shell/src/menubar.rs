@@ -11,6 +11,7 @@
 
 use std::{
     cell::RefCell,
+    collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -38,6 +39,7 @@ const BACKGROUND_KEY: &str = "menu-bar-background";
 /// 움직임으로 넘겨 연 메뉴가 이 안에 닫히고 포인터가 그 항목 위에 있으면 다시 연다 (HoverSwitch)
 const REOPEN_WITHIN: Duration = Duration::from_millis(500);
 
+/// 주 디스플레이의 메뉴 막대. 화면을 고르지 않아 컴포지터가 주 디스플레이에 둔다
 pub fn build(
     app: &gtk::Application,
     tr: &Rc<Translations>,
@@ -46,13 +48,40 @@ pub fn build(
     services: &Services,
     input_sources: &InputSources,
 ) -> gtk::ApplicationWindow {
+    add_actions(app, tr);
+    let window = bar_window(
+        app,
+        tr,
+        toplevels,
+        notifications,
+        services,
+        input_sources,
+        None,
+    );
+    window.present();
+    window
+}
+
+/// 메뉴 막대 창 하나. `monitor`가 있으면 그 화면의 막대(보조 디스플레이)다. 앱의 상태 항목, AI 표시, 카메라
+/// 표시는 주 디스플레이의 막대에만 있다: 셋 다 셸에 하나뿐인 것(D-Bus 이름, 컴포지터의 객체, 알림 창)을 쓴다
+fn bar_window(
+    app: &gtk::Application,
+    tr: &Rc<Translations>,
+    toplevels: Option<&Toplevels>,
+    notifications: &Notifications,
+    services: &Services,
+    input_sources: &InputSources,
+    monitor: Option<&gtk::gdk::Monitor>,
+) -> gtk::ApplicationWindow {
     let window = layer_window(app, "bunt-menubar");
+    if let Some(monitor) = monitor {
+        window.set_monitor(Some(monitor));
+    }
     for edge in [Edge::Top, Edge::Left, Edge::Right] {
         window.set_anchor(edge, true);
     }
     window.auto_exclusive_zone_enable();
 
-    add_actions(app, tr);
     let start = gtk::Box::builder().spacing(2).build();
     start.append(&logo_menu(tr));
     if let Some(toplevels) = toplevels {
@@ -62,12 +91,14 @@ pub fn build(
     let end = gtk::Box::builder().spacing(2).build();
     // 화면 기록 중에만 보이는 기록 중단 단추는 맨 왼쪽에 둔다 (macOS)
     end.append(&recording::stop_button(tr));
-    // AI가 제어하는 동안과 사람이 멈춘 동안만 보이는 AI 표시. 누르면 사람만 누르는 AI 제어 창을 연다
-    end.append(&agent_control::indicator(app, tr));
-    // 얼굴 확인 서비스가 카메라를 켠 동안만 보이는 초록 카메라 표시. 개인정보 표시라 숨길 수 없다
-    end.append(&crate::face::indicator(app, tr));
-    // 앱이 넣는 항목은 시스템 항목 왼쪽에 둔다
-    end.append(&status_items::build());
+    if monitor.is_none() {
+        // AI가 제어하는 동안과 사람이 멈춘 동안만 보이는 AI 표시. 누르면 사람만 누르는 AI 제어 창을 연다
+        end.append(&agent_control::indicator(app, tr));
+        // 얼굴 확인 서비스가 카메라를 켠 동안만 보이는 초록 카메라 표시. 개인정보 표시라 숨길 수 없다
+        end.append(&crate::face::indicator(app, tr));
+        // 앱이 넣는 항목은 시스템 항목 왼쪽에 둔다
+        end.append(&status_items::build());
+    }
     end.append(&control_center::focus_extra(tr));
     end.append(&input_source::extra(tr, input_sources));
     end.append(&bluetooth::extra(tr, &services.bluetooth));
@@ -99,8 +130,151 @@ pub fn build(
     if let Some(settings) = shell_settings() {
         follow_background(&settings, &bar);
     }
-    window.present();
     window
+}
+
+const COMPOSITOR_NAME: &str = "org.buntos.Compositor";
+const COMPOSITOR_PATH: &str = "/org/buntos/Compositor";
+const COMPOSITOR_INTERFACE: &str = "org.buntos.Compositor1";
+
+/// 보조 디스플레이마다 둔 메뉴 막대 (macOS처럼 화면마다 메뉴 막대가 있다). 주 디스플레이는 컴포지터가 알려
+/// 준다(GetOutputs의 primary). 화면을 꽂고 빼거나 주 디스플레이가 바뀌면 다시 맞춘다
+struct SecondaryBars {
+    app: gtk::Application,
+    tr: Rc<Translations>,
+    toplevels: Option<Toplevels>,
+    notifications: Notifications,
+    services: Services,
+    input_sources: InputSources,
+    /// 커넥터 이름 → 그 화면의 막대
+    bars: RefCell<HashMap<String, gtk::ApplicationWindow>>,
+    primary: RefCell<Option<String>>,
+}
+
+pub fn follow_secondary_displays(
+    app: &gtk::Application,
+    tr: &Rc<Translations>,
+    toplevels: Option<&Toplevels>,
+    notifications: &Notifications,
+    services: &Services,
+    input_sources: &InputSources,
+) {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    let bars = Rc::new(SecondaryBars {
+        app: app.clone(),
+        tr: tr.clone(),
+        toplevels: toplevels.cloned(),
+        notifications: notifications.clone(),
+        services: services.clone(),
+        input_sources: input_sources.clone(),
+        bars: RefCell::default(),
+        primary: RefCell::default(),
+    });
+    let weak = Rc::downgrade(&bars);
+    display.monitors().connect_items_changed(move |_, _, _, _| {
+        if let Some(bars) = weak.upgrade() {
+            bars.refresh();
+        }
+    });
+    gio::DBusProxy::for_bus(
+        gio::BusType::Session,
+        gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES,
+        None,
+        COMPOSITOR_NAME,
+        COMPOSITOR_PATH,
+        COMPOSITOR_INTERFACE,
+        gio::Cancellable::NONE,
+        move |result| {
+            let proxy = match result {
+                Ok(proxy) => proxy,
+                Err(err) => {
+                    eprintln!("bunt-shell: {COMPOSITOR_NAME}: {err}");
+                    return;
+                }
+            };
+            let target = bars.clone();
+            proxy.connect_local("g-signal", false, move |values| {
+                let signal = values.get(2).and_then(|value| value.get::<String>().ok());
+                if signal.as_deref() == Some("OutputsChanged")
+                    && let Some(proxy) = values
+                        .first()
+                        .and_then(|value| value.get::<gio::DBusProxy>().ok())
+                {
+                    target.read_primary(&proxy);
+                }
+                None
+            });
+            let target = bars.clone();
+            proxy.connect_notify_local(Some("g-name-owner"), move |proxy, _| {
+                target.read_primary(proxy);
+            });
+            bars.read_primary(&proxy);
+        },
+    );
+}
+
+impl SecondaryBars {
+    fn read_primary(self: &Rc<Self>, proxy: &gio::DBusProxy) {
+        let bars = self.clone();
+        let proxy = proxy.clone();
+        glib::spawn_future_local(async move {
+            let reply = proxy
+                .call_future("GetOutputs", None, gio::DBusCallFlags::NONE, 2000)
+                .await;
+            let primary = reply.ok().and_then(|reply| {
+                reply.child_value(0).iter().find_map(|output| {
+                    let dict = glib::VariantDict::new(Some(&output));
+                    let primary: bool = dict.lookup("primary").ok().flatten().unwrap_or(false);
+                    primary
+                        .then(|| dict.lookup::<String>("name").ok().flatten())
+                        .flatten()
+                })
+            });
+            bars.primary.replace(primary);
+            bars.refresh();
+        });
+    }
+
+    /// 주 디스플레이가 아닌 화면마다 막대가 하나씩 있게 한다. 주 디스플레이를 모르면(예전 컴포지터) 두지 않는다
+    fn refresh(&self) {
+        let Some(display) = gtk::gdk::Display::default() else {
+            return;
+        };
+        let primary = self.primary.borrow().clone();
+        let monitors = display.monitors();
+        let wanted: Vec<(String, gtk::gdk::Monitor)> = (0..monitors.n_items())
+            .filter_map(|index| monitors.item(index)?.downcast::<gtk::gdk::Monitor>().ok())
+            .filter_map(|monitor| Some((monitor.connector()?.to_string(), monitor)))
+            .filter(|(name, _)| primary.as_ref().is_some_and(|primary| primary != name))
+            .collect();
+        let mut bars = self.bars.borrow_mut();
+        bars.retain(|name, window| {
+            let keep = wanted.iter().any(|(wanted, _)| wanted == name);
+            if !keep {
+                window.destroy();
+            }
+            keep
+        });
+        for (name, monitor) in wanted {
+            if bars.contains_key(&name) {
+                continue;
+            }
+            let window = bar_window(
+                &self.app,
+                &self.tr,
+                self.toplevels.as_ref(),
+                &self.notifications,
+                &self.services,
+                &self.input_sources,
+                Some(&monitor),
+            );
+            crate::follow_color_scheme(vec![window.clone()]);
+            window.present();
+            bars.insert(name, window);
+        }
+    }
 }
 
 /// 메뉴 막대 배경 보기를 켜면 흐린 유리 바탕에 화면 모드의 글씨색을 쓴다 (macOS 26과 같다)
