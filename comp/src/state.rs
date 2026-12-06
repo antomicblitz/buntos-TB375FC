@@ -888,16 +888,18 @@ impl BuntState {
         &self,
         root: &WlSurface,
     ) -> Option<(Rectangle<i32, Logical>, Point<i32, Logical>)> {
+        // 팝업은 부모가 있는 화면 안에 맞춘다: 창은 창이 있는 화면, 레이어(메뉴 막대)는 그 레이어의 화면
         if let Some(window) = self.window_for_surface(root) {
-            let output = self.space.outputs().next()?;
-            let output_geo = self.space.output_geometry(output)?;
+            let output = self.window_screen(&window)?;
+            let output_geo = self.space.output_geometry(&output)?;
             return Some((output_geo, self.space.element_geometry(&window)?.loc));
         }
-        let output_geo = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|output| self.space.output_geometry(output))?;
+        let output = self.space.outputs().find(|output| {
+            layer_map_for_output(output)
+                .layer_for_surface(root, WindowSurfaceType::TOPLEVEL)
+                .is_some()
+        })?;
+        let output_geo = self.space.output_geometry(output)?;
         Some((output_geo, self.layer_origin(root)?))
     }
 
