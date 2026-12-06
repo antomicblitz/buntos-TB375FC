@@ -276,7 +276,7 @@ impl Blur {
         output: &Output,
         scale: Scale<f64>,
     ) -> bool {
-        self.collect_garbage(renderer, targets);
+        self.collect_garbage(renderer, targets, output);
         if targets.is_empty() || self.shared.borrow().broken {
             return false;
         }
@@ -464,12 +464,21 @@ impl Blur {
     }
 
     /// 흐리지 않게 된 표면과 없어진 화면의 버퍼를 지운다
-    fn collect_garbage(&mut self, renderer: &mut GlesRenderer, targets: &[BlurTarget]) {
+    /// 이 화면(`output`)에서 더는 흐리지 않는 표면과 사라진 화면의 버퍼를 지운다. 다른 화면의 것은 그 화면을 그릴 때
+    /// 본다: 전에는 화면마다 그릴 때 다른 화면의 표면까지 지워, 보조 디스플레이의 메뉴 유리가 주 디스플레이를 그릴
+    /// 때마다 사라졌다가 다시 만들어지며 깜빡였다
+    fn collect_garbage(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        targets: &[BlurTarget],
+        output: &Output,
+    ) {
         let alive: Vec<ObjectId> = targets.iter().map(|target| target.surface.id()).collect();
+        let current = output.downgrade();
         let gone: Vec<(ObjectId, WeakOutput)> = self
             .surfaces
             .keys()
-            .filter(|(id, output)| !alive.contains(id) || !output.is_alive())
+            .filter(|(id, on)| !on.is_alive() || (*on == current && !alive.contains(id)))
             .cloned()
             .collect();
         let mut shared = self.shared.borrow_mut();

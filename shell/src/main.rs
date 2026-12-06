@@ -139,6 +139,15 @@ fn main() -> glib::ExitCode {
             &services,
             &input_sources,
         );
+        // 보조 디스플레이의 메뉴 막대 (화면마다 메뉴 막대가 있다)
+        menubar::follow_secondary_displays(
+            app,
+            &tr,
+            toplevels.as_ref(),
+            &notifications,
+            &services,
+            &input_sources,
+        );
         let clipboard_history = clipboard::ClipboardHistory::start();
         let launcher = Launcher::new(app, &tr, toplevels.as_ref(), &clipboard_history);
         let dock = dock::build(app, &config, &tr, toplevels.as_ref(), &launcher);
@@ -258,7 +267,7 @@ pub fn shell_settings() -> Option<gio::Settings> {
 
 /// 시스템 설정에서 고른 밝게·어둡게(color-scheme)를 Dock, 알림 카드, 메뉴에 적용한다.
 /// 메뉴바 자체는 macOS처럼 늘 흰 글씨를 쓴다.
-fn follow_color_scheme(windows: Vec<gtk::ApplicationWindow>) {
+pub(crate) fn follow_color_scheme(windows: Vec<gtk::ApplicationWindow>) {
     let Some(settings) = interface_settings() else {
         return;
     };

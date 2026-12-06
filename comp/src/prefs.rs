@@ -13,6 +13,10 @@ const FILE_NAME: &str = "comp-state.toml";
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
+    /// 주 디스플레이(메뉴 막대, Dock, 새 창)로 고른 출력의 커넥터 이름. 없으면 기기에 붙은 화면.
+    /// TOML에서 표보다 앞에 와야 해서 맨 앞에 둔다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_output: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<KeyRepeat>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,6 +139,9 @@ pub struct OutputPrefs {
     pub mode: Option<ModePref>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<f64>,
+    /// 화면 배치에서 고른 자리: 주 디스플레이의 왼쪽 위에서 잰 논리 좌표. 없으면 오른쪽에 붙인다
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +210,7 @@ impl Prefs {
                     name: name.to_owned(),
                     mode: None,
                     scale: None,
+                    position: None,
                 });
                 self.outputs.len() - 1
             }
@@ -230,6 +238,8 @@ mod tests {
             refresh: 60_000,
         });
         prefs.output_mut("Virtual-1").scale = Some(2.0);
+        prefs.output_mut("Virtual-2").position = Some((-1920, 120));
+        prefs.primary_output = Some("Virtual-1".into());
         prefs.shortcuts.insert(
             "app.copy".into(),
             ShortcutPref {
@@ -239,7 +249,7 @@ mod tests {
         );
         let text = toml::to_string(&prefs).unwrap();
         assert_eq!(toml::from_str::<Prefs>(&text).unwrap(), prefs);
-        assert_eq!(prefs.outputs.len(), 1);
+        assert_eq!(prefs.outputs.len(), 2);
     }
 
     #[test]

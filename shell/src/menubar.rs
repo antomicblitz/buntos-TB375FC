@@ -11,6 +11,7 @@
 
 use std::{
     cell::RefCell,
+    collections::HashMap,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -37,7 +38,10 @@ const LOGO_ICON: &str = "org.buntos.Logo-symbolic";
 const BACKGROUND_KEY: &str = "menu-bar-background";
 /// 움직임으로 넘겨 연 메뉴가 이 안에 닫히고 포인터가 그 항목 위에 있으면 다시 연다 (HoverSwitch)
 const REOPEN_WITHIN: Duration = Duration::from_millis(500);
+/// 다른 화면의 막대로 메뉴를 넘긴 뒤 다시 넘기지 않는 동안
+const SWITCH_GAP: Duration = Duration::from_millis(400);
 
+/// 주 디스플레이의 메뉴 막대. 화면을 고르지 않아 컴포지터가 주 디스플레이에 둔다
 pub fn build(
     app: &gtk::Application,
     tr: &Rc<Translations>,
@@ -46,13 +50,41 @@ pub fn build(
     services: &Services,
     input_sources: &InputSources,
 ) -> gtk::ApplicationWindow {
+    add_actions(app, tr);
+    let window = bar_window(
+        app,
+        tr,
+        toplevels,
+        notifications,
+        services,
+        input_sources,
+        None,
+    );
+    window.present();
+    window
+}
+
+/// 메뉴 막대 창 하나. `monitor`가 있으면 그 화면의 막대(보조 디스플레이)다. 앱의 상태 항목, AI 표시, 카메라
+/// 표시는 주 디스플레이의 막대에만 있다: 셋 다 셸에 하나뿐인 것(D-Bus 이름, 컴포지터의 객체, 알림 창)을 쓴다
+fn bar_window(
+    app: &gtk::Application,
+    tr: &Rc<Translations>,
+    toplevels: Option<&Toplevels>,
+    notifications: &Notifications,
+    services: &Services,
+    input_sources: &InputSources,
+    monitor: Option<&gtk::gdk::Monitor>,
+) -> gtk::ApplicationWindow {
     let window = layer_window(app, "bunt-menubar");
+    if let Some(monitor) = monitor {
+        window.set_monitor(Some(monitor));
+    }
     for edge in [Edge::Top, Edge::Left, Edge::Right] {
         window.set_anchor(edge, true);
     }
     window.auto_exclusive_zone_enable();
+    register_bar(&window);
 
-    add_actions(app, tr);
     let start = gtk::Box::builder().spacing(2).build();
     start.append(&logo_menu(tr));
     if let Some(toplevels) = toplevels {
@@ -62,12 +94,14 @@ pub fn build(
     let end = gtk::Box::builder().spacing(2).build();
     // 화면 기록 중에만 보이는 기록 중단 단추는 맨 왼쪽에 둔다 (macOS)
     end.append(&recording::stop_button(tr));
-    // AI가 제어하는 동안과 사람이 멈춘 동안만 보이는 AI 표시. 누르면 사람만 누르는 AI 제어 창을 연다
-    end.append(&agent_control::indicator(app, tr));
-    // 얼굴 확인 서비스가 카메라를 켠 동안만 보이는 초록 카메라 표시. 개인정보 표시라 숨길 수 없다
-    end.append(&crate::face::indicator(app, tr));
-    // 앱이 넣는 항목은 시스템 항목 왼쪽에 둔다
-    end.append(&status_items::build());
+    if monitor.is_none() {
+        // AI가 제어하는 동안과 사람이 멈춘 동안만 보이는 AI 표시. 누르면 사람만 누르는 AI 제어 창을 연다
+        end.append(&agent_control::indicator(app, tr));
+        // 얼굴 확인 서비스가 카메라를 켠 동안만 보이는 초록 카메라 표시. 개인정보 표시라 숨길 수 없다
+        end.append(&crate::face::indicator(app, tr));
+        // 앱이 넣는 항목은 시스템 항목 왼쪽에 둔다
+        end.append(&status_items::build());
+    }
     end.append(&control_center::focus_extra(tr));
     end.append(&input_source::extra(tr, input_sources));
     end.append(&bluetooth::extra(tr, &services.bluetooth));
@@ -99,8 +133,176 @@ pub fn build(
     if let Some(settings) = shell_settings() {
         follow_background(&settings, &bar);
     }
-    window.present();
     window
+}
+
+const COMPOSITOR_NAME: &str = "org.buntos.Compositor";
+const COMPOSITOR_PATH: &str = "/org/buntos/Compositor";
+const COMPOSITOR_INTERFACE: &str = "org.buntos.Compositor1";
+
+/// 보조 디스플레이마다 둔 메뉴 막대 (macOS처럼 화면마다 메뉴 막대가 있다). 주 디스플레이는 컴포지터가 알려
+/// 준다(GetOutputs의 primary). 화면을 꽂고 빼거나 주 디스플레이가 바뀌면 다시 맞춘다
+struct SecondaryBars {
+    app: gtk::Application,
+    tr: Rc<Translations>,
+    toplevels: Option<Toplevels>,
+    notifications: Notifications,
+    services: Services,
+    input_sources: InputSources,
+    /// 커넥터 이름 → 그 화면의 막대
+    bars: RefCell<HashMap<String, gtk::ApplicationWindow>>,
+    primary: RefCell<Option<String>>,
+    /// OutputsChanged 구독. 셸이 끝날 때까지 둔다
+    subscription: RefCell<Option<gio::SignalSubscription>>,
+}
+
+pub fn follow_secondary_displays(
+    app: &gtk::Application,
+    tr: &Rc<Translations>,
+    toplevels: Option<&Toplevels>,
+    notifications: &Notifications,
+    services: &Services,
+    input_sources: &InputSources,
+) {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    let bars = Rc::new(SecondaryBars {
+        app: app.clone(),
+        tr: tr.clone(),
+        toplevels: toplevels.cloned(),
+        notifications: notifications.clone(),
+        services: services.clone(),
+        input_sources: input_sources.clone(),
+        bars: RefCell::default(),
+        primary: RefCell::default(),
+        subscription: RefCell::default(),
+    });
+    // 새 화면은 목록에 먼저 들어오고 커넥터 이름은 조금 뒤에 온다(xdg-output). 이름이 오면 다시 맞춘다
+    let watch = |bars: &Rc<SecondaryBars>, monitor: &gtk::gdk::Monitor| {
+        let weak = Rc::downgrade(bars);
+        monitor.connect_notify_local(Some("connector"), move |_, _| {
+            if let Some(bars) = weak.upgrade() {
+                bars.refresh();
+            }
+        });
+    };
+    let monitors = display.monitors();
+    for monitor in (0..monitors.n_items())
+        .filter_map(|index| monitors.item(index)?.downcast::<gtk::gdk::Monitor>().ok())
+    {
+        watch(&bars, &monitor);
+    }
+    let weak = Rc::downgrade(&bars);
+    monitors.connect_items_changed(move |monitors, position, _, added| {
+        let Some(bars) = weak.upgrade() else {
+            return;
+        };
+        for monitor in (position..position + added)
+            .filter_map(|index| monitors.item(index)?.downcast::<gtk::gdk::Monitor>().ok())
+        {
+            watch(&bars, &monitor);
+        }
+        bars.refresh();
+    });
+    gio::DBusProxy::for_bus(
+        gio::BusType::Session,
+        gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES,
+        None,
+        COMPOSITOR_NAME,
+        COMPOSITOR_PATH,
+        COMPOSITOR_INTERFACE,
+        gio::Cancellable::NONE,
+        move |result| {
+            let proxy = match result {
+                Ok(proxy) => proxy,
+                Err(err) => {
+                    eprintln!("bunt-shell: {COMPOSITOR_NAME}: {err}");
+                    return;
+                }
+            };
+            // 프록시의 g-signal로는 이 신호가 오지 않았다(기기에서 확인). 연결에 직접 구독한다
+            let target = bars.clone();
+            let signal_proxy = proxy.clone();
+            let subscription = proxy.connection().subscribe_to_signal(
+                Some(COMPOSITOR_NAME),
+                Some(COMPOSITOR_INTERFACE),
+                Some("OutputsChanged"),
+                Some(COMPOSITOR_PATH),
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |_| target.read_primary(&signal_proxy),
+            );
+            bars.subscription.replace(Some(subscription));
+            let target = bars.clone();
+            proxy.connect_notify_local(Some("g-name-owner"), move |proxy, _| {
+                target.read_primary(proxy);
+            });
+            bars.read_primary(&proxy);
+        },
+    );
+}
+
+impl SecondaryBars {
+    fn read_primary(self: &Rc<Self>, proxy: &gio::DBusProxy) {
+        let bars = self.clone();
+        let proxy = proxy.clone();
+        glib::spawn_future_local(async move {
+            let reply = proxy
+                .call_future("GetOutputs", None, gio::DBusCallFlags::NONE, 2000)
+                .await;
+            let primary = reply.ok().and_then(|reply| {
+                reply.child_value(0).iter().find_map(|output| {
+                    let dict = glib::VariantDict::new(Some(&output));
+                    let primary: bool = dict.lookup("primary").ok().flatten().unwrap_or(false);
+                    primary
+                        .then(|| dict.lookup::<String>("name").ok().flatten())
+                        .flatten()
+                })
+            });
+            bars.primary.replace(primary);
+            bars.refresh();
+        });
+    }
+
+    /// 주 디스플레이가 아닌 화면마다 막대가 하나씩 있게 한다. 주 디스플레이를 모르면(예전 컴포지터) 두지 않는다
+    fn refresh(&self) {
+        let Some(display) = gtk::gdk::Display::default() else {
+            return;
+        };
+        let primary = self.primary.borrow().clone();
+        let monitors = display.monitors();
+        let wanted: Vec<(String, gtk::gdk::Monitor)> = (0..monitors.n_items())
+            .filter_map(|index| monitors.item(index)?.downcast::<gtk::gdk::Monitor>().ok())
+            .filter_map(|monitor| Some((monitor.connector()?.to_string(), monitor)))
+            .filter(|(name, _)| primary.as_ref().is_some_and(|primary| primary != name))
+            .collect();
+        let mut bars = self.bars.borrow_mut();
+        bars.retain(|name, window| {
+            let keep = wanted.iter().any(|(wanted, _)| wanted == name);
+            if !keep {
+                window.destroy();
+            }
+            keep
+        });
+        for (name, monitor) in wanted {
+            if bars.contains_key(&name) {
+                continue;
+            }
+            let window = bar_window(
+                &self.app,
+                &self.tr,
+                self.toplevels.as_ref(),
+                &self.notifications,
+                &self.services,
+                &self.input_sources,
+                Some(&monitor),
+            );
+            crate::follow_color_scheme(vec![window.clone()]);
+            window.present();
+            bars.insert(name, window);
+        }
+    }
 }
 
 /// 메뉴 막대 배경 보기를 켜면 흐린 유리 바탕에 화면 모드의 글씨색을 쓴다 (macOS 26과 같다)
@@ -291,6 +493,114 @@ impl HoverSwitch {
                 });
             }
         });
+    }
+}
+
+thread_local! {
+    /// 화면마다 둔 메뉴 막대 창
+    static BARS: RefCell<Vec<glib::WeakRef<gtk::ApplicationWindow>>> = RefCell::default();
+}
+
+fn register_bar(window: &gtk::ApplicationWindow) {
+    BARS.with(|bars| {
+        let mut bars = bars.borrow_mut();
+        bars.retain(|bar| bar.upgrade().is_some());
+        bars.push(window.downgrade());
+    });
+    // 메뉴가 닫히면 다른 화면의 막대 항목을 눌러서 닫힌 것인지 본다. 앱 메뉴 항목은 나중에 붙으므로 포인터가 막대에
+    // 들어올 때마다 새 단추를 찾는다 (HoverSwitch와 같다)
+    let watched: Rc<RefCell<Vec<glib::WeakRef<gtk::MenuButton>>>> = Rc::default();
+    let watch = {
+        let window = window.downgrade();
+        move || {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            let mut found = Vec::new();
+            menu_buttons(window.upcast_ref(), &mut found);
+            let mut watched = watched.borrow_mut();
+            watched.retain(|known| known.upgrade().is_some());
+            for button in found {
+                if watched
+                    .iter()
+                    .any(|known| known.upgrade().as_ref() == Some(&button))
+                {
+                    continue;
+                }
+                watched.push(button.downgrade());
+                button.connect_active_notify(|button| {
+                    if !button.is_active() {
+                        let closed = button.clone();
+                        glib::idle_add_local_once(move || switch_across_bars(&closed));
+                    }
+                });
+            }
+        }
+    };
+    let watch = Rc::new(watch);
+    let on_map = watch.clone();
+    window.connect_map(move |_| on_map());
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_enter(move |_, _, _| watch());
+    window.add_controller(motion);
+}
+
+/// 열린 메뉴가 닫혔는데 그때 포인터가 다른 화면의 메뉴 막대 항목을 누르고 있으면 그 항목의 메뉴를 연다. 메뉴는
+/// 누른 화면에 뜨고 두 화면에 함께 열려 있지 않는다(macOS). GTK는 열린 메뉴 밖을 누르면 그 메뉴만 닫고 누르기를
+/// 버린다(popups.rs). 같은 막대 안에서는 포인터를 옮기기만 해도 바뀐다(HoverSwitch)
+fn switch_across_bars(closed: &gtk::MenuButton) {
+    // 넘긴 메뉴가 바로 닫히며 다시 넘기는 되풀이를 막는다 (두 막대의 같은 자리에 같은 항목이 있다)
+    thread_local! {
+        static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+    if LAST.with(|last| last.get().is_some_and(|at| at.elapsed() < SWITCH_GAP)) {
+        return;
+    }
+    let bars: Vec<gtk::ApplicationWindow> = BARS.with(|bars| {
+        bars.borrow()
+            .iter()
+            .filter_map(|bar| bar.upgrade())
+            .collect()
+    });
+    if bars
+        .iter()
+        .any(|bar| open_menu_button(bar.upcast_ref()).is_some())
+    {
+        return;
+    }
+    let Some(pointer) = gtk::gdk::Display::default()
+        .and_then(|display| display.default_seat())
+        .and_then(|seat| seat.pointer())
+    else {
+        return;
+    };
+    if !pointer
+        .modifier_state()
+        .contains(gtk::gdk::ModifierType::BUTTON1_MASK)
+    {
+        return;
+    }
+    // 포인터가 있는 표면만 본다. 다른 표면에 물으면 GDK가 그 표면 기준의 엉뚱한 자리를 준다
+    let (Some(surface), x, y) = pointer.surface_at_position() else {
+        return;
+    };
+    let Some(bar) = bars
+        .into_iter()
+        .find(|bar| bar.surface().as_ref() == Some(&surface))
+    else {
+        return;
+    };
+    let from = closed.root();
+    if from.as_ref().map(|root| root.upcast_ref::<gtk::Widget>()) == Some(bar.upcast_ref()) {
+        return;
+    }
+    let target = bar
+        .pick(x, y, gtk::PickFlags::DEFAULT)
+        .and_then(|widget| widget.ancestor(gtk::MenuButton::static_type()))
+        .and_then(|widget| widget.downcast::<gtk::MenuButton>().ok());
+    if let Some(target) = target {
+        LAST.with(|last| last.set(Some(Instant::now())));
+        target.popup();
     }
 }
 

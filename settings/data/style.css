@@ -687,3 +687,41 @@ window.touch switch {
   border-right-width: 3px;
   background-clip: padding-box;
 }
+
+/* 디스플레이 배치 판: macOS처럼 연한 판에 화면마다 비율대로 줄인 썸네일 */
+.arrangement-panel {
+  border-radius: 12px;
+  background: var(--control-bg);
+}
+
+.arrangement-screen {
+  border-radius: 4px;
+  background: linear-gradient(135deg, rgb(110, 160, 250), rgb(240, 170, 200));
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+
+.arrangement-screen.selected {
+  box-shadow: 0 0 0 3px var(--accent);
+}
+
+.arrangement-menu-bar {
+  border-radius: 4px 4px 0 0;
+  background: rgba(255, 255, 255, 0.95);
+}
+
+.arrangement-name {
+  color: #ffffff;
+  font-size: var(--text-footnote);
+  font-weight: 600;
+  padding: 0 4px;
+}
+
+.arrangement-pointer {
+  color: var(--accent);
+  font-size: 10px;
+}
+
+.arrangement-sheet-canvas {
+  border-radius: 10px;
+  background: var(--control-bg);
+}

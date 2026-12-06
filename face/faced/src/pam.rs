@@ -123,6 +123,28 @@ pub fn user_name(uid: u32) -> Option<String> {
     )
 }
 
+/// 계정 이름의 uid (StartVerifyFor, NotePasswordFor: PAM 모듈은 사용자를 이름으로 안다)
+pub fn user_id(name: &str) -> Option<u32> {
+    let name = CString::new(name).ok()?;
+    let mut buffer = vec![0u8; 4096];
+    // 안전: passwd와 버퍼는 이 함수 안에서 산다
+    let mut passwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result = ptr::null_mut();
+    let status = unsafe {
+        libc::getpwnam_r(
+            name.as_ptr(),
+            &mut passwd,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+            &mut result,
+        )
+    };
+    if status != 0 || result.is_null() {
+        return None;
+    }
+    Some(passwd.pw_uid)
+}
+
 /// `user`의 암호가 `password`인지 확인한다. 막히는 호출이다
 pub fn authenticate(user: &str, password: &Secret) -> Outcome {
     if password.0.is_empty() || password.0.contains(&0) {

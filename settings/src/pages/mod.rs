@@ -14,6 +14,7 @@ mod datetime;
 mod default_apps;
 mod desktop_dock;
 mod display;
+mod display_layout;
 // 사용자 및 그룹의 얼굴 인식 묶음 (페이지가 아니다)
 mod face;
 mod keyboard;

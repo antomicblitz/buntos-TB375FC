@@ -48,6 +48,8 @@ pub enum Error {
     Busy(String),
     NoSuchSession(String),
     InvalidArgs(String),
+    /// root만 부를 수 있는 메서드다 (StartVerifyFor, NotePasswordFor)
+    AccessDenied(String),
     Failed(String),
 }
 
@@ -150,6 +152,9 @@ pub(crate) struct Reporter {
     connection: Connection,
     owner: OwnedUniqueName,
     session: String,
+    /// sudo·관리자 인증의 확인(StartVerifyFor)이면 확인의 쓰임과 그 사용자의 셸(WatchRequests). 확인 상태를
+    /// RequestStatus로도 보내 셸이 확인 판과 관리자 인증 창의 얼굴 표시를 움직인다
+    requests: Option<(String, Vec<OwnedUniqueName>)>,
 }
 
 impl Reporter {
@@ -200,6 +205,20 @@ impl Reporter {
                 &body,
             )
             .await;
+        if let Some((purpose, watchers)) = &self.requests {
+            for watcher in watchers {
+                let _ = self
+                    .connection
+                    .emit_signal(
+                        Some(watcher.as_str()),
+                        OBJECT_PATH,
+                        INTERFACE,
+                        "RequestStatus",
+                        &(self.session.as_str(), purpose.as_str(), state),
+                    )
+                    .await;
+            }
+        }
     }
 }
 
@@ -553,6 +572,7 @@ impl Face {
             connection: connection.clone(),
             owner,
             session: session.clone(),
+            requests: None,
         };
         let inner = self.inner.clone();
         let task_connection = connection.clone();
@@ -679,80 +699,64 @@ impl Face {
             return Err(Error::InvalidArgs(format!("unknown purpose {purpose:?}")));
         }
         let (uid, owner) = caller(&header, connection).await?;
-        let data = self.inner.store.load(uid);
-        if !data.enrolled() {
-            return Err(Error::NotEnrolled("no face is enrolled".into()));
+        verify_user(&self.inner, connection, uid, owner, purpose, None).await
+    }
+
+    /// sudo와 관리자 인증(polkit)의 PAM 모듈(face/pam)이 `user`의 얼굴을 한 번 확인한다. `purpose`는 "sudo"나 "admin".
+    /// PAM은 root로 돌므로(sudo, polkit 도우미) root만 부를 수 있다. 결과는 부른 모듈에 VerifyStatus로, 그 사용자의
+    /// 셸에 RequestStatus로 간다(확인 판, 관리자 인증 창의 얼굴 표시). 규칙(부팅 뒤, 48시간, 다섯 번)과 쓰는 곳 설정은
+    /// StartVerify와 같다
+    async fn start_verify_for(
+        &self,
+        user: String,
+        purpose: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<String, Error> {
+        let (caller_uid, owner) = caller(&header, connection).await?;
+        if caller_uid != 0 {
+            return Err(Error::AccessDenied(
+                "only root may verify another user".into(),
+            ));
         }
-        // 시험은 무엇도 풀지 않으므로 규칙을 보지 않고 실패도 세지 않는다
-        let counts = purpose != "test";
-        if counts && data.usage.get(&purpose) == Some(false) {
-            return Err(Error::Unavailable(format!(
-                "face recognition is off for {purpose}"
-            )));
+        if purpose != "sudo" && purpose != "admin" {
+            return Err(Error::InvalidArgs(format!("unknown purpose {purpose:?}")));
         }
-        let required = if counts {
-            self.inner.rules(uid, |rules| rules.password_required())
-        } else {
-            None
-        };
-        if let Some(reason) = required {
-            // 카메라를 켜지 않고 암호를 받으라고 한다
-            let mut state = self.inner.state.lock().unwrap();
-            state.next += 1;
-            let session = format!("verify-{}", state.next);
-            drop(state);
-            let reporter = Reporter {
-                connection: connection.clone(),
-                owner,
-                session: session.clone(),
-            };
-            connection
-                .executor()
-                .spawn(
-                    async move { reporter.verify("password-required", reason, 0.0).await },
-                    "verify",
-                )
-                .detach();
-            return Ok(session);
+        let uid = pam::user_id(&user)
+            .ok_or_else(|| Error::InvalidArgs(format!("no such user {user:?}")))?;
+        self.inner.refresh().await;
+        self.inner.available()?;
+        let watchers: Vec<OwnedUniqueName> = self
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .watchers
+            .iter()
+            .filter(|(_, watcher_uid)| *watcher_uid == uid)
+            .map(|(name, _)| name.clone())
+            .collect();
+        verify_user(&self.inner, connection, uid, owner, purpose, Some(watchers)).await
+    }
+
+    /// PAM 모듈이 알린다: `user`가 방금 암호로 sudo나 관리자 인증을 통과했다. 규칙의 48시간 시계를 되돌린다.
+    /// root만 부를 수 있다
+    async fn note_password_for(
+        &self,
+        user: String,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> Result<(), Error> {
+        let (caller_uid, _) = caller(&header, connection).await?;
+        if caller_uid != 0 {
+            return Err(Error::AccessDenied(
+                "only root may note another user's password".into(),
+            ));
         }
-        self.inner.check_sleep(connection).await;
-        let (session, cancel) = self.inner.begin("verify", &purpose, &owner, None)?;
-        let reporter = Reporter {
-            connection: connection.clone(),
-            owner,
-            session: session.clone(),
-        };
-        let inner = self.inner.clone();
-        let task_connection = connection.clone();
-        let camera = self.inner.camera_id();
-        connection
-            .executor()
-            .spawn(
-                async move {
-                    notify_camera(task_connection.clone()).await;
-                    match (&inner.backend, camera) {
-                        (Backend::Camera(setup), Some(camera)) => {
-                            let job = live::Job {
-                                inner: &inner,
-                                reporter: &reporter,
-                                setup,
-                                camera: &camera,
-                                uid,
-                                cancel: &cancel,
-                            };
-                            live::verify(&job, &purpose, counts).await;
-                        }
-                        // 그사이 카메라를 잃었다. 가짜 백엔드로 넘어가지 않는다
-                        (Backend::Camera(_), None) => reporter.verify("no-match", "", 0.0).await,
-                        _ => run_verify(&inner, &reporter, uid, counts, &cancel).await,
-                    }
-                    inner.finish(&reporter.session);
-                    notify_camera(task_connection).await;
-                },
-                "verify",
-            )
-            .detach();
-        Ok(session)
+        let uid = pam::user_id(&user)
+            .ok_or_else(|| Error::InvalidArgs(format!("no such user {user:?}")))?;
+        self.inner.rules(uid, Rules::password_used);
+        Ok(())
     }
 
     async fn cancel_verify(
@@ -869,6 +873,94 @@ impl Face {
             .detach();
         Ok(session)
     }
+}
+
+/// `uid`의 얼굴을 한 번 확인한다 (StartVerify, StartVerifyFor). VerifyStatus는 `owner`에 가고, `requests`가 있으면
+/// 그 셸들에도 RequestStatus로 간다
+async fn verify_user(
+    inner: &Arc<Inner>,
+    connection: &Connection,
+    uid: u32,
+    owner: OwnedUniqueName,
+    purpose: String,
+    requests: Option<Vec<OwnedUniqueName>>,
+) -> Result<String, Error> {
+    let data = inner.store.load(uid);
+    if !data.enrolled() {
+        return Err(Error::NotEnrolled("no face is enrolled".into()));
+    }
+    // 시험은 무엇도 풀지 않으므로 규칙을 보지 않고 실패도 세지 않는다
+    let counts = purpose != "test";
+    if counts && data.usage.get(&purpose) == Some(false) {
+        return Err(Error::Unavailable(format!(
+            "face recognition is off for {purpose}"
+        )));
+    }
+    let required = if counts {
+        inner.rules(uid, |rules| rules.password_required())
+    } else {
+        None
+    };
+    if let Some(reason) = required {
+        // 카메라를 켜지 않고 암호를 받으라고 한다
+        let mut state = inner.state.lock().unwrap();
+        state.next += 1;
+        let session = format!("verify-{}", state.next);
+        drop(state);
+        let reporter = Reporter {
+            connection: connection.clone(),
+            owner,
+            session: session.clone(),
+            requests: None,
+        };
+        connection
+            .executor()
+            .spawn(
+                async move { reporter.verify("password-required", reason, 0.0).await },
+                "verify",
+            )
+            .detach();
+        return Ok(session);
+    }
+    inner.check_sleep(connection).await;
+    let (session, cancel) = inner.begin("verify", &purpose, &owner, None)?;
+    let reporter = Reporter {
+        connection: connection.clone(),
+        owner,
+        session: session.clone(),
+        requests: requests.map(|watchers| (purpose.clone(), watchers)),
+    };
+    let inner = inner.clone();
+    let task_connection = connection.clone();
+    let camera = inner.camera_id();
+    connection
+        .executor()
+        .spawn(
+            async move {
+                notify_camera(task_connection.clone()).await;
+                match (&inner.backend, camera) {
+                    (Backend::Camera(setup), Some(camera)) => {
+                        let job = live::Job {
+                            inner: &inner,
+                            reporter: &reporter,
+                            setup,
+                            camera: &camera,
+                            uid,
+                            cancel: &cancel,
+                        };
+                        live::verify(&job, &purpose, counts).await;
+                    }
+                    // 그사이 카메라를 잃었다. 가짜 백엔드로 넘어가지 않는다
+                    (Backend::Camera(_), None) => reporter.verify("no-match", "", 0.0).await,
+                    _ => run_verify(&inner, &reporter, uid, counts, &cancel).await,
+                }
+                inner.finish(&reporter.session);
+                notify_camera(task_connection).await;
+            },
+            "verify",
+        )
+        .detach();
+    Ok(session)
 }
 
 /// 가짜 등록의 시간표: 위치 맞추기 → 정면 → 고개 돌리기 → 쉼 → 고개 돌리기 → 끝

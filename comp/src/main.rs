@@ -27,6 +27,7 @@ mod handover;
 mod ime;
 mod input;
 mod keyboard_kind;
+mod layout;
 mod libinput_source;
 mod panels;
 mod prefs;

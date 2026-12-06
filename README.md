@@ -72,21 +72,21 @@ These were tested on the device.
 | Wireless | Wi-Fi works on 2.4 and 5 GHz (station mode, WPA2 and WPA3) through a new mt76 variant for the MT6897 connectivity subsystem. An outside contributor's patch speeds up downloads on networks with management frame protection (WPA3): from about 30 to 360 Mbit/s on their tablet. Bluetooth works with AirPods and a BLE keyboard. |
 | Audio | The four speakers and the built-in microphone work through PipeWire. |
 | Video | Hardware video decoding runs on the stock video firmware: a stateful V4L2 decoder for H.264, HEVC, VP9 and AV1 up to 4K, and a VA-API driver that lets Firefox play VP9 in hardware. 1440p60 plays through; 4K60 drops a few frames. |
-| Camera | The front camera (SmartSens SC820CS) streams 1632×1224 at 30 fps through new sensor, seninf and camsv drivers and libcamera with its software ISP. Face unlock uses it on the lock screen. You add your face in System Settings › Users & Groups, and the first unlock after a restart still needs the password. |
+| Camera | The front camera (SmartSens SC820CS) streams 1632×1224 at 30 fps through new sensor, seninf and camsv drivers and libcamera with its software ISP. Face unlock uses it on the lock screen. You add your face in System Settings › Users & Groups, and the first unlock after a restart still needs the password. `sudo` and administrator prompts also accept your face and fall back to the password when it does not match. |
+| USB-C | The port is dual-role: it takes power and acts as a USB device with a computer or charger, and gives 5 V and acts as a USB host for a device that needs power. USB 3 (5 Gbit/s) works with the plug either way round. This unit has no PS5170 redriver; the SoC's USB/DP selector routes the lanes. DisplayPort Alt Mode drives an external monitor (checked at 1920×1080 60 Hz on four lanes), and System Settings › Displays arranges the screens and picks the main display. The external monitor has its own menu bar, and the Dock moves to whichever screen the pointer reaches the bottom edge of. |
 | Power | USB-C charging, including PPS direct charging at about 40 W, and the battery gauge. The tablet keeps charging while asleep. Other power features that work: suspend-to-idle with wake by the power key or the RTC, a 10-second forced power-off, CPU idle states and thermal throttling. |
 | Desktop | The buntOS compositor, shell, settings and on-screen keyboard run, with Korean input. So do the usual apps (Firefox, Files, Terminal and others). |
 
 ## Not done yet
 
 - **Input and ports:**
-  - Pen input on the desktop: the compositor does not use pen events yet, and the pen reports nothing at 144 Hz. An outside contributor's findings on the pen are in [docs/tb375fc/pen-investigation.md](docs/tb375fc/pen-investigation.md).
-  - USB-C headphones, USB host mode and DisplayPort Alt Mode.
+  - Pen input on the desktop: the compositor does not use pen events yet. At 144 Hz the pen reports nothing, and this is a hardware limit rather than a driver bug: the pen controller needs a minimum time to process each pen scan, and at 144 Hz the panel changes frames faster than that. Other systems on this tablet have the same limit and work around it by running at 120 Hz while the pen is in use: the stock Lenovo software is reported to drop the display to 120 Hz when it detects the pen hovering, and on LineageOS the pen only works with the refresh rate set to 120 Hz. A buntOS fix would follow the same approach. An outside contributor's findings on the pen are in [docs/tb375fc/pen-investigation.md](docs/tb375fc/pen-investigation.md).
+  - USB-C headphones. On an external monitor: mirroring, clamshell mode, the monitor's own touch screen, and refresh rates above 60 Hz (not tested: the test monitor offers 60 Hz only over USB-C).
 - **Sensors and media:**
   - The rear camera and the fingerprint reader.
   - Auto-rotation and the ambient light sensor, which sit behind the SCP sensor hub.
 - **Face unlock:**
   - Telling a real face from a photo or a screen. Face unlock has not been tested against them yet, so treat it as a convenience, not as protection.
-  - Face unlock for administrator prompts and `sudo`. They still ask for the password.
 - **Power:**
   - Turning the display off when idle.
   - Deeper sleep. Suspend-to-idle uses about 1.2 % of the battery per hour.
@@ -150,9 +150,12 @@ There is no installer yet. The steps the project followed, in order, are in [doc
 
 If you write or package apps for buntOS, see [docs/dev/app-development.md](docs/dev/app-development.md), in Korean. It covers what apps can rely on and what to watch for: Wayland only (there is no XWayland), the app ID and the `.desktop` file, how ⌘ shortcuts reach apps as their Ctrl shortcuts, text-input-v3 for Korean input and the on-screen keyboard, touch and the pen, the clipboard, notifications and portals, accessibility for the AI agent, and the package formats and architectures, with notes for this tablet.
 
-## Upstream
+## Upstream Linux kernel
 
-The patches are written so that they can go upstream. One fix from the queue (the MT6363 VSRAM LDO registers) has been applied to the regulator tree for Linux 7.4. More will be sent after device testing.
+The patches are written so that they can go upstream. More will be sent after device testing.
+
+Merged upstream:
+- `regulator: mt6363: Fix the registers of the VSRAM CPU and APU LDOs` ([8aed8b66751e](https://github.com/torvalds/linux/commit/8aed8b66751e006589b6a9474af757d1ba04a857), 2026-11-01): in mainline for Linux 7.4, and in the 7.3-stable review queue. The enable and low-power bits of the VSRAM CPUB, CPUM, CPUL and APU LDOs pointed at the BUCK1 group, so switching one of these LDOs switched VS1 instead.
 
 ## Contributing
 
