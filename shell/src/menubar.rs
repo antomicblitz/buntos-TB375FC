@@ -150,7 +150,7 @@ struct SecondaryBars {
     bars: RefCell<HashMap<String, gtk::ApplicationWindow>>,
     primary: RefCell<Option<String>>,
     /// OutputsChanged 구독. 셸이 끝날 때까지 둔다
-    subscription: RefCell<Option<gio::SignalSubscriptionId>>,
+    subscription: RefCell<Option<gio::SignalSubscription>>,
 }
 
 pub fn follow_secondary_displays(
@@ -221,14 +221,14 @@ pub fn follow_secondary_displays(
             // 프록시의 g-signal로는 이 신호가 오지 않았다(기기에서 확인). 연결에 직접 구독한다
             let target = bars.clone();
             let signal_proxy = proxy.clone();
-            let subscription = proxy.connection().signal_subscribe(
+            let subscription = proxy.connection().subscribe_to_signal(
                 Some(COMPOSITOR_NAME),
                 Some(COMPOSITOR_INTERFACE),
                 Some("OutputsChanged"),
                 Some(COMPOSITOR_PATH),
                 None,
                 gio::DBusSignalFlags::NONE,
-                move |_, _, _, _, _, _| target.read_primary(&signal_proxy),
+                move |_| target.read_primary(&signal_proxy),
             );
             bars.subscription.replace(Some(subscription));
             let target = bars.clone();
