@@ -64,6 +64,45 @@ pub fn arrange(items: &[Item]) -> Vec<(String, (i32, i32))> {
         .collect()
 }
 
+/// 포인터가 `from`에서 `to`로 움직일 때 갈 자리. macOS처럼 화면이 맞닿은 변으로만 다른 화면에 넘어간다.
+/// `to`가 어느 화면에도 없으면(크기가 다른 화면 옆의 빈 곳) 지금 화면 안에 붙들어, 포인터가 가장자리를 따라
+/// 미끄러진다. 전에는 모든 화면을 감싼 사각형 안에만 두어, 작은 화면 옆의 그려지지 않는 곳으로도 갔다.
+/// `screens`는 출력의 논리 자리(x, y, 너비, 높이)다
+pub fn clamp_motion(
+    screens: &[(i32, i32, i32, i32)],
+    from: (f64, f64),
+    to: (f64, f64),
+) -> (f64, f64) {
+    let inside = |&(x, y, w, h): &(i32, i32, i32, i32), (px, py): (f64, f64)| {
+        px >= f64::from(x) && px < f64::from(x + w) && py >= f64::from(y) && py < f64::from(y + h)
+    };
+    if screens.is_empty() || screens.iter().any(|screen| inside(screen, to)) {
+        return to;
+    }
+    // 지금 화면. 화면이 사라져 어디에도 없으면 `to`에서 가장 가까운 화면
+    let into = |&(x, y, w, h): &(i32, i32, i32, i32), (px, py): (f64, f64)| {
+        // 마지막 픽셀까지. 크기가 없는 화면에서도 범위가 뒤집히지 않게 한다
+        (
+            px.clamp(f64::from(x), f64::from(x + (w - 1).max(0))),
+            py.clamp(f64::from(y), f64::from(y + (h - 1).max(0))),
+        )
+    };
+    let distance = |screen: &(i32, i32, i32, i32)| {
+        let (cx, cy) = into(screen, to);
+        (cx - to.0).powi(2) + (cy - to.1).powi(2)
+    };
+    let screen = screens
+        .iter()
+        .find(|screen| inside(screen, from))
+        .or_else(|| {
+            screens
+                .iter()
+                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        })
+        .expect("screens is not empty");
+    into(screen, to)
+}
+
 /// 놓인 화면 하나의 네 변 가운데 바라는 자리에서 가장 가깝고 다른 화면과 겹치지 않는 자리
 fn snap(placed: &[Rect], w: i32, h: i32, desired: (i32, i32)) -> Option<Rect> {
     let (dx, dy) = desired;
@@ -181,6 +220,50 @@ mod tests {
         let b = placed[1].1;
         let a = placed[0].1;
         assert!(b.0 == a.0 + 1472 || b.1 == a.1 + 920);
+    }
+
+    // 태블릿(1472x920) 오른쪽에 위를 맞춘 모니터(1920x1080)
+    const SCREENS: [(i32, i32, i32, i32); 2] = [(0, 0, 1472, 920), (1472, 0, 1920, 1080)];
+
+    #[test]
+    fn the_pointer_crosses_where_the_screens_meet() {
+        assert_eq!(
+            clamp_motion(&SCREENS, (1470.0, 500.0), (1480.0, 500.0)),
+            (1480.0, 500.0)
+        );
+        assert_eq!(
+            clamp_motion(&SCREENS, (1480.0, 500.0), (1460.0, 500.0)),
+            (1460.0, 500.0)
+        );
+    }
+
+    #[test]
+    fn the_pointer_slides_along_an_edge_with_no_screen_behind_it() {
+        // 모니터의 태블릿보다 아래인 곳에서 왼쪽으로: 태블릿 아래의 빈 곳으로 가지 않고 모니터 왼쪽 끝에 선다
+        assert_eq!(
+            clamp_motion(&SCREENS, (1480.0, 1000.0), (1400.0, 1010.0)),
+            (1472.0, 1010.0)
+        );
+        // 태블릿 아래 끝에서 더 아래로
+        assert_eq!(
+            clamp_motion(&SCREENS, (700.0, 915.0), (700.0, 960.0)),
+            (700.0, 919.0)
+        );
+        // 대각선으로 빈 곳에 들어가려 하면 지금 화면 안에서 미끄러진다
+        assert_eq!(
+            clamp_motion(&SCREENS, (1460.0, 910.0), (1470.0, 930.0)),
+            (1470.0, 919.0)
+        );
+    }
+
+    #[test]
+    fn a_pointer_left_outside_goes_to_the_nearest_screen() {
+        // 화면이 사라져 포인터가 어느 화면에도 없다
+        assert_eq!(
+            clamp_motion(&SCREENS[..1], (2000.0, 500.0), (2005.0, 500.0)),
+            (1471.0, 500.0)
+        );
+        assert_eq!(clamp_motion(&[], (1.0, 2.0), (3.0, 4.0)), (3.0, 4.0));
     }
 
     #[test]
