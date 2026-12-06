@@ -38,6 +38,8 @@ const LOGO_ICON: &str = "org.buntos.Logo-symbolic";
 const BACKGROUND_KEY: &str = "menu-bar-background";
 /// 움직임으로 넘겨 연 메뉴가 이 안에 닫히고 포인터가 그 항목 위에 있으면 다시 연다 (HoverSwitch)
 const REOPEN_WITHIN: Duration = Duration::from_millis(500);
+/// 다른 화면의 막대로 메뉴를 넘긴 뒤 다시 넘기지 않는 동안
+const SWITCH_GAP: Duration = Duration::from_millis(400);
 
 /// 주 디스플레이의 메뉴 막대. 화면을 고르지 않아 컴포지터가 주 디스플레이에 둔다
 pub fn build(
@@ -547,6 +549,13 @@ fn register_bar(window: &gtk::ApplicationWindow) {
 /// 누른 화면에 뜨고 두 화면에 함께 열려 있지 않는다(macOS). GTK는 열린 메뉴 밖을 누르면 그 메뉴만 닫고 누르기를
 /// 버린다(popups.rs). 같은 막대 안에서는 포인터를 옮기기만 해도 바뀐다(HoverSwitch)
 fn switch_across_bars(closed: &gtk::MenuButton) {
+    // 넘긴 메뉴가 바로 닫히며 다시 넘기는 되풀이를 막는다 (두 막대의 같은 자리에 같은 항목이 있다)
+    thread_local! {
+        static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+    if LAST.with(|last| last.get().is_some_and(|at| at.elapsed() < SWITCH_GAP)) {
+        return;
+    }
     let bars: Vec<gtk::ApplicationWindow> = BARS.with(|bars| {
         bars.borrow()
             .iter()
@@ -559,34 +568,39 @@ fn switch_across_bars(closed: &gtk::MenuButton) {
     {
         return;
     }
-    let from = closed.root();
     let Some(pointer) = gtk::gdk::Display::default()
         .and_then(|display| display.default_seat())
         .and_then(|seat| seat.pointer())
     else {
         return;
     };
-    for bar in bars {
-        if from.as_ref().map(|root| root.upcast_ref::<gtk::Widget>()) == Some(bar.upcast_ref()) {
-            continue;
-        }
-        let Some((x, y, state)) = bar
-            .surface()
-            .and_then(|surface| surface.device_position(&pointer))
-        else {
-            continue;
-        };
-        if !state.contains(gtk::gdk::ModifierType::BUTTON1_MASK) {
-            continue;
-        }
-        let target = bar
-            .pick(x, y, gtk::PickFlags::DEFAULT)
-            .and_then(|widget| widget.ancestor(gtk::MenuButton::static_type()))
-            .and_then(|widget| widget.downcast::<gtk::MenuButton>().ok());
-        if let Some(target) = target {
-            target.popup();
-        }
+    if !pointer
+        .modifier_state()
+        .contains(gtk::gdk::ModifierType::BUTTON1_MASK)
+    {
         return;
+    }
+    // 포인터가 있는 표면만 본다. 다른 표면에 물으면 GDK가 그 표면 기준의 엉뚱한 자리를 준다
+    let (Some(surface), x, y) = pointer.surface_at_position() else {
+        return;
+    };
+    let Some(bar) = bars
+        .into_iter()
+        .find(|bar| bar.surface().as_ref() == Some(&surface))
+    else {
+        return;
+    };
+    let from = closed.root();
+    if from.as_ref().map(|root| root.upcast_ref::<gtk::Widget>()) == Some(bar.upcast_ref()) {
+        return;
+    }
+    let target = bar
+        .pick(x, y, gtk::PickFlags::DEFAULT)
+        .and_then(|widget| widget.ancestor(gtk::MenuButton::static_type()))
+        .and_then(|widget| widget.downcast::<gtk::MenuButton>().ok());
+    if let Some(target) = target {
+        LAST.with(|last| last.set(Some(Instant::now())));
+        target.popup();
     }
 }
 
