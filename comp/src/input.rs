@@ -100,7 +100,8 @@ impl BuntState {
                 let Some(pointer) = self.seat.get_pointer() else {
                     return;
                 };
-                let pos = self.clamp_to_outputs(pointer.current_location() + event.delta());
+                let from = pointer.current_location();
+                let pos = self.clamp_to_outputs(from, from + event.delta());
                 self.pointer_moved(pos, event.time_msec());
             }
             InputEvent::PointerMotionAbsolute { event } => {
@@ -664,24 +665,19 @@ impl BuntState {
         }
     }
 
-    fn clamp_to_outputs(&self, pos: Point<f64, Logical>) -> Point<f64, Logical> {
-        let Some(area) = self
+    /// 상대 움직임으로 포인터가 갈 자리: 화면이 맞닿은 변으로만 다른 화면에 넘어간다 (layout::clamp_motion)
+    fn clamp_to_outputs(
+        &self,
+        from: Point<f64, Logical>,
+        to: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        let screens: Vec<(i32, i32, i32, i32)> = self
             .space
             .outputs()
             .filter_map(|output| self.space.output_geometry(output))
-            .reduce(|a, b| a.merge(b))
-        else {
-            return pos;
-        };
-        let x = pos.x.clamp(
-            f64::from(area.loc.x),
-            f64::from(area.loc.x + area.size.w - 1),
-        );
-        let y = pos.y.clamp(
-            f64::from(area.loc.y),
-            f64::from(area.loc.y + area.size.h - 1),
-        );
-        (x, y).into()
+            .map(|geo| (geo.loc.x, geo.loc.y, geo.size.w, geo.size.h))
+            .collect();
+        crate::layout::clamp_motion(&screens, (from.x, from.y), (to.x, to.y)).into()
     }
 
     pub(crate) fn pointer_moved(&mut self, pos: Point<f64, Logical>, time: u32) {
