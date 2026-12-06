@@ -1,17 +1,22 @@
 // SPDX-FileCopyrightText: 2026 buntOS contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! 디스플레이: 컴포지터 API(org.buntos.Compositor1)로 출력마다 화면 크기(배율), 주사율, 해상도를
-//! 바꾸고, 내장 화면이면 밝기(/sys/class/backlight를 읽고 logind로 쓴다)를 바꾼다.
+//! 디스플레이: macOS처럼 맨 위에 화면 배치 판을 두고, 판에서 고른 화면 하나를 아래에서 다룬다.
+//! 컴포지터 API(org.buntos.Compositor1)로 화면 자리와 주 디스플레이를 바꾸고(정렬 시트), 고급에서
+//! 해상도, 주사율, 화면 크기(배율)를 바꾼다. 내장 화면이면 밝기(/sys/class/backlight를 읽고 logind로
+//! 쓴다)와 클램쉘 모드 자리(2차에서 동작)가 보인다.
 //! 화면 크기는 macOS처럼 "더 큰 텍스트 ↔ 더 많은 공간" 가운데 고르고, 고른 것이 어떤 해상도처럼
-//! 보이는지 알린다. 화면에 보내는 실제 해상도는 그대로다. 실제 해상도는 고급에서 바꾼다
+//! 보이는지 알린다. 화면에 보내는 실제 해상도는 그대로다
 
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc, time::Duration};
 
 use bunt_i18n::{FluentArgs, Translations};
 use gtk4::{self as gtk, gio, glib, prelude::*};
 
-use super::Context;
+use super::{
+    Context,
+    display_layout::{Canvas, Screen},
+};
 use crate::{
     dbus::{self, Debounce, Props, Remote},
     widgets::{self, BadgeSize, Tint, badge},
@@ -26,6 +31,9 @@ const SESSION: &str = "org.freedesktop.login1.Session";
 const BACKLIGHT_DIR: &str = "/sys/class/backlight";
 const ICON: &str = "video-display-symbolic";
 const REFRESH_DELAY: Duration = Duration::from_millis(300);
+/// 배치 판의 크기 (페이지, 정렬 시트)
+const CANVAS_SIZE: (i32, i32) = (460, 170);
+const SHEET_CANVAS_SIZE: (i32, i32) = (520, 300);
 
 #[derive(Clone, Debug, PartialEq)]
 struct Output {
@@ -43,6 +51,13 @@ struct Output {
     scales: Vec<f64>,
     /// 화면 크기로 고른 기본 배율
     preferred_scale: f64,
+    /// 화면 배치의 자리와 논리 크기
+    x: i32,
+    y: i32,
+    logical_width: i32,
+    logical_height: i32,
+    /// 메뉴 막대와 Dock이 있는 화면
+    primary: bool,
 }
 
 impl Output {
@@ -73,6 +88,29 @@ impl Output {
             modes,
             scales: props.get::<Vec<f64>>("scales").unwrap_or_default(),
             preferred_scale: props.get("preferred-scale").unwrap_or(1.0),
+            x: props.get("x").unwrap_or(0),
+            y: props.get("y").unwrap_or(0),
+            logical_width: props.get("logical-width").unwrap_or(0),
+            logical_height: props.get("logical-height").unwrap_or(0),
+            primary: props.bool("primary"),
+        }
+    }
+
+    /// 배치 판의 썸네일. 예전 컴포지터라 논리 크기가 없으면 배율로 셈한다
+    fn screen(&self) -> Screen {
+        let (width, height) = if self.logical_width > 0 {
+            (self.logical_width, self.logical_height)
+        } else {
+            self.looks_like(self.scale)
+        };
+        Screen {
+            name: self.name.clone(),
+            title: self.title().to_owned(),
+            x: self.x,
+            y: self.y,
+            width,
+            height,
+            primary: self.primary,
         }
     }
 
@@ -118,6 +156,16 @@ impl Output {
     }
 }
 
+/// 처음 고를 화면: 주 디스플레이, 없으면 내장 화면, 그것도 없으면 첫 화면
+fn default_selection(outputs: &[Output]) -> Option<String> {
+    outputs
+        .iter()
+        .find(|output| output.primary)
+        .or_else(|| outputs.iter().find(|output| output.builtin))
+        .or_else(|| outputs.first())
+        .map(|output| output.name.clone())
+}
+
 fn hz(refresh: i32) -> i32 {
     (refresh + 500) / 1000
 }
@@ -146,6 +194,10 @@ struct DisplayPage {
     outputs: RefCell<Vec<Output>>,
     debounce: Debounce,
     subscription: RefCell<Option<gio::SignalSubscription>>,
+    /// 판에서 고른 화면 (커넥터 이름)
+    selected: RefCell<Option<String>>,
+    /// 열린 정렬 시트의 판
+    sheet: RefCell<Option<std::rc::Weak<Canvas>>>,
 }
 
 pub fn build(context: &Rc<Context>) -> gtk::Widget {
@@ -162,6 +214,8 @@ pub fn build(context: &Rc<Context>) -> gtk::Widget {
         outputs: RefCell::default(),
         debounce: Debounce::default(),
         subscription: RefCell::new(None),
+        selected: RefCell::new(None),
+        sheet: RefCell::new(None),
     });
     // 컴포지터가 나중에 API를 열 수도 있으니 보일 때마다 다시 읽는다
     let weak = Rc::downgrade(&page);
@@ -231,6 +285,7 @@ impl DisplayPage {
                     return;
                 }
                 self.outputs.replace(outputs);
+                self.update_sheet();
                 self.render();
             }
             Err(_) => self.render_unavailable(),
@@ -264,15 +319,127 @@ impl DisplayPage {
             self.render_unavailable();
             return;
         }
-        for output in &outputs {
-            self.output_group(tr, output);
+        let selected = self
+            .selected
+            .borrow()
+            .clone()
+            .filter(|name| outputs.iter().any(|output| output.name == *name))
+            .or_else(|| default_selection(&outputs));
+        self.selected.replace(selected.clone());
+        let Some(output) = outputs
+            .iter()
+            .find(|output| Some(&output.name) == selected.as_ref())
+        else {
+            return;
+        };
+        self.arrangement_panel(tr, &outputs, selected);
+        self.output_group(tr, output, &outputs);
+        if output.builtin {
+            self.brightness_group();
+            self.clamshell_group(tr);
         }
-        self.brightness_group();
-        self.advanced_group(tr, &outputs);
+        self.advanced_group(tr, output);
     }
 
-    /// 화면 하나: 이름과 실제 모드, 화면 크기 고르기, 주사율
-    fn output_group(self: &Rc<Self>, tr: &Translations, output: &Output) {
+    /// 맨 위의 화면 배치 판. 화면을 누르면 아래 항목이 그 화면을 다룬다. 화면이 둘 이상이면 「정렬…」 단추가
+    /// 왼쪽 아래에 있다
+    fn arrangement_panel(
+        self: &Rc<Self>,
+        tr: &Translations,
+        outputs: &[Output],
+        selected: Option<String>,
+    ) {
+        let panel = gtk::Overlay::builder()
+            .css_classes(["arrangement-panel"])
+            .build();
+        let canvas = Canvas::new(CANVAS_SIZE.0, CANVAS_SIZE.1, false);
+        canvas.set_screens(outputs.iter().map(Output::screen).collect(), selected);
+        let weak = Rc::downgrade(self);
+        canvas.connect_select(move |name| {
+            if let Some(page) = weak.upgrade() {
+                page.selected.replace(Some(name.to_owned()));
+                page.render();
+            }
+        });
+        panel.set_child(Some(&canvas.fixed));
+        widgets::keep_alive(&panel, canvas.clone());
+        if outputs.len() > 1 {
+            let arrange = gtk::Button::builder()
+                .label(tr.get("display-arrange"))
+                .halign(gtk::Align::Start)
+                .valign(gtk::Align::End)
+                .margin_start(12)
+                .margin_bottom(12)
+                .build();
+            let page = self.clone();
+            arrange.connect_clicked(move |_| page.open_arrange_sheet());
+            panel.add_overlay(&arrange);
+        }
+        self.content.append(&panel);
+    }
+
+    /// 정렬 시트: 화면을 끌어 자리를 바꾸고 메뉴 막대를 끌어 주 디스플레이를 바꾼다. 바꾼 것은 곧바로
+    /// 컴포지터에 가고, 컴포지터가 맞춘 자리가 OutputsChanged로 다시 온다 (update_sheet)
+    fn open_arrange_sheet(self: &Rc<Self>) {
+        let tr = &self.context.tr;
+        let sheet = widgets::Sheet::new(
+            self.context.window().as_ref(),
+            None,
+            &tr.get("display-arrange-title"),
+            Some(&tr.get("display-arrange-description")),
+            None,
+            &tr.get("display-arrange-done"),
+        );
+        sheet.window.set_default_width(SHEET_CANVAS_SIZE.0 + 60);
+        let canvas = Canvas::new(SHEET_CANVAS_SIZE.0, SHEET_CANVAS_SIZE.1, true);
+        canvas.fixed.add_css_class("arrangement-sheet-canvas");
+        let page = Rc::downgrade(self);
+        canvas.connect_move(move |name, x, y| {
+            if let Some(page) = page.upgrade() {
+                page.call_compositor("SetOutputPosition", (name, x, y).to_variant());
+            }
+        });
+        let page = Rc::downgrade(self);
+        canvas.connect_primary(move |name| {
+            if let Some(page) = page.upgrade() {
+                page.call_compositor("SetPrimaryOutput", (name,).to_variant());
+            }
+        });
+        sheet.content.append(&canvas.fixed);
+        self.sheet.replace(Some(Rc::downgrade(&canvas)));
+        self.update_sheet();
+        let window = sheet.window.clone();
+        sheet.confirm.connect_clicked(move |_| window.close());
+        widgets::keep_alive(&sheet.window, canvas);
+        sheet.present();
+    }
+
+    fn update_sheet(&self) {
+        let canvas = self
+            .sheet
+            .borrow()
+            .as_ref()
+            .and_then(std::rc::Weak::upgrade);
+        if let Some(canvas) = canvas {
+            let screens = self.outputs.borrow().iter().map(Output::screen).collect();
+            canvas.set_screens(screens, None);
+        }
+    }
+
+    /// 클램쉘 모드(덮개를 닫고 바깥 화면만 쓰기)의 자리. 2차에서 동작을 넣는다
+    fn clamshell_group(&self, tr: &Translations) {
+        let list = widgets::group(&self.content, None, None);
+        let (row, switch) = widgets::switch_row(
+            &tr.get("display-clamshell"),
+            Some(&tr.get("display-clamshell-description")),
+        );
+        switch.set_active(false);
+        switch.set_sensitive(false);
+        list.append(&row);
+    }
+
+    /// 고른 화면: 이름과 실제 모드, 화면이 둘 이상이면 「다음으로 사용」(주 디스플레이 / 확장 디스플레이)
+    fn output_group(self: &Rc<Self>, tr: &Translations, output: &Output, outputs: &[Output]) {
         let mut args = FluentArgs::new();
         args.set("width", output.width);
         args.set("height", output.height);
@@ -290,12 +457,44 @@ impl DisplayPage {
             &format!("{kind} · {subtitle}"),
             None,
         ));
-
-        if output.scales.len() > 1 {
-            list.append(&self.scale_row(tr, output));
+        if outputs.len() < 2 {
+            return;
         }
+        let labels = [tr.get("display-use-main"), tr.get("display-use-extended")];
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let dropdown = gtk::DropDown::from_strings(&refs);
+        dropdown.set_selected(if output.primary { 0 } else { 1 });
+        let page = self.clone();
+        let name = output.name.clone();
+        // 주 디스플레이를 확장으로 돌리면 다른 화면(내장 화면이 먼저)이 주 디스플레이가 된다
+        let other = outputs
+            .iter()
+            .filter(|other| other.name != output.name)
+            .min_by_key(|other| !other.builtin)
+            .map(|other| other.name.clone());
+        dropdown.connect_selected_notify(move |dropdown| {
+            let primary = match dropdown.selected() {
+                0 => Some(name.clone()),
+                _ => other.clone(),
+            };
+            if let Some(primary) = primary {
+                page.call_compositor("SetPrimaryOutput", (primary.as_str(),).to_variant());
+            }
+        });
+        list.append(&widgets::row(&tr.get("display-use-as"), &dropdown));
+    }
 
-        // 주사율
+    /// 고급: 화면에 실제로 보내는 해상도와 주사율, 그리고 화면 크기(배율). 화면 크기는 해상도와 달리 앱이 보는
+    /// 공간만 바꾸고 선명함은 그대로 둔다
+    fn advanced_group(self: &Rc<Self>, tr: &Translations, output: &Output) {
+        let list = widgets::group(
+            &self.content,
+            Some(&tr.get("display-advanced")),
+            Some(&tr.get("display-resolution-description")),
+        );
+        if let Some(row) = self.resolution_row(tr, output, &tr.get("display-resolution-title")) {
+            list.append(&row);
+        }
         let rates = output.refresh_rates(output.width, output.height);
         if rates.len() > 1 {
             let labels: Vec<String> = rates
@@ -327,31 +526,9 @@ impl DisplayPage {
                 &tr.get_with("display-refresh-value", &args),
             ));
         }
-    }
-
-    /// 고급: 화면에 실제로 보내는 해상도. 화면 크기(배율)와 달리 앱이 보는 공간도, 선명함도 바뀐다
-    fn advanced_group(self: &Rc<Self>, tr: &Translations, outputs: &[Output]) {
-        let rows: Vec<gtk::ListBoxRow> = outputs
-            .iter()
-            .filter_map(|output| {
-                let title = if outputs.len() == 1 {
-                    tr.get("display-resolution-title")
-                } else {
-                    output.title().to_owned()
-                };
-                self.resolution_row(tr, output, &title)
-            })
-            .collect();
-        if rows.is_empty() {
-            return;
-        }
-        let list = widgets::group(
-            &self.content,
-            Some(&tr.get("display-advanced")),
-            Some(&tr.get("display-resolution-description")),
-        );
-        for row in &rows {
-            list.append(row);
+        if output.scales.len() > 1 {
+            list.append(&widgets::info_row(&tr.get("display-size"), ""));
+            list.append(&self.scale_row(tr, output));
         }
     }
 
@@ -540,6 +717,24 @@ impl DisplayPage {
         list.append(&row);
     }
 
+    /// 컴포지터 메서드를 부른다. 실패하면 알리고 다시 읽는다
+    fn call_compositor(self: &Rc<Self>, method: &'static str, args: glib::Variant) {
+        let Some(compositor) = self.compositor.borrow().clone() else {
+            return;
+        };
+        let page = self.clone();
+        glib::spawn_future_local(async move {
+            if let Err(err) = compositor
+                .call(COMPOSITOR_INTERFACE, method, Some(args))
+                .await
+            {
+                page.context
+                    .notify_error("display-error", dbus::message(&err));
+                page.schedule_refresh();
+            }
+        });
+    }
+
     fn set_mode(self: &Rc<Self>, name: &str, width: i32, height: i32, refresh: i32) {
         let Some(compositor) = self.compositor.borrow().clone() else {
             return;
@@ -607,7 +802,37 @@ mod tests {
             ],
             scales: vec![1.0, 1.25],
             preferred_scale: 1.0,
+            x: 0,
+            y: 0,
+            logical_width: 1280,
+            logical_height: 800,
+            primary: false,
         }
+    }
+
+    #[test]
+    fn the_main_display_is_selected_first() {
+        let builtin = Output {
+            name: "DSI-1".into(),
+            builtin: true,
+            ..output()
+        };
+        let external = Output {
+            name: "DP-1".into(),
+            ..output()
+        };
+        assert_eq!(
+            default_selection(&[external.clone(), builtin.clone()]).as_deref(),
+            Some("DSI-1")
+        );
+        let primary = Output {
+            primary: true,
+            ..external
+        };
+        assert_eq!(
+            default_selection(&[builtin, primary]).as_deref(),
+            Some("DP-1")
+        );
     }
 
     #[test]
