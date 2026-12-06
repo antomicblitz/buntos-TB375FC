@@ -93,6 +93,13 @@ pub struct OutputInfo {
     /// mm. 모르면 0
     pub physical_width: i32,
     pub physical_height: i32,
+    /// 화면 배치의 자리와 크기 (논리 좌표, 왼쪽 위가 (0, 0))
+    pub x: i32,
+    pub y: i32,
+    pub logical_width: i32,
+    pub logical_height: i32,
+    /// 메뉴 막대, Dock, 새 창이 놓이는 화면
+    pub primary: bool,
 }
 
 /// 연결된 포인터 장치 하나 (마우스, 터치패드 등)
@@ -529,6 +536,14 @@ pub enum Request {
     OutputScale {
         name: String,
         scale: f64,
+    },
+    OutputPosition {
+        name: String,
+        x: i32,
+        y: i32,
+    },
+    PrimaryOutput {
+        name: String,
     },
     /// Caps Lock을 켜거나 끈다: 입력 소스가 하나뿐일 때 Caps Lock 키를 짧게 누른 것 (caps_lock.rs)
     ToggleCapsLock,
@@ -989,6 +1004,17 @@ impl Api {
                         "physical-height".to_owned(),
                         Value::from(output.physical_height),
                     ),
+                    ("x".to_owned(), Value::from(output.x)),
+                    ("y".to_owned(), Value::from(output.y)),
+                    (
+                        "logical-width".to_owned(),
+                        Value::from(output.logical_width),
+                    ),
+                    (
+                        "logical-height".to_owned(),
+                        Value::from(output.logical_height),
+                    ),
+                    ("primary".to_owned(), Value::from(output.primary)),
                 ])
             })
             .collect()
@@ -1031,6 +1057,25 @@ impl Api {
         self.request(Request::OutputScale {
             name: name.to_owned(),
             scale,
+        })
+    }
+
+    /// 화면 배치에서 출력을 옮긴다 (논리 좌표, GetOutputs의 x·y와 같은 틀). 컴포지터가 다른 화면에
+    /// 맞닿고 겹치지 않는 가장 가까운 자리로 맞추고, 다음 로그인에도 쓴다
+    fn set_output_position(&self, name: &str, x: i32, y: i32) -> fdo::Result<()> {
+        self.output(name)?;
+        self.request(Request::OutputPosition {
+            name: name.to_owned(),
+            x,
+            y,
+        })
+    }
+
+    /// 주 디스플레이를 고른다: 메뉴 막대와 Dock이 옮겨 가고 새 창이 그 화면에 뜬다. 다음 로그인에도 쓴다
+    fn set_primary_output(&self, name: &str) -> fdo::Result<()> {
+        self.output(name)?;
+        self.request(Request::PrimaryOutput {
+            name: name.to_owned(),
         })
     }
 

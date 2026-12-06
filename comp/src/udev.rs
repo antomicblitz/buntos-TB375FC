@@ -46,7 +46,7 @@ use smithay::{
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
     desktop::{
-        layer_map_for_output,
+        LayerSurface, layer_map_for_output,
         space::space_render_elements,
         utils::{
             send_frames_surface_tree, surface_primary_scanout_output,
@@ -92,10 +92,11 @@ use crate::{
     gpu::{GSK_RENDERER, Rendering, renderer_name},
     handover::{self, Wanted},
     keyboard_kind::{self, KeyboardKind},
+    layout,
     prefs::{ModePref, PointerPrefs, SecondaryClick, TouchpadPrefs},
     render::{self, OutputRenderElements},
     screenshot,
-    state::BuntState,
+    state::{BuntState, follows_primary},
     texture_shader,
 };
 
@@ -551,6 +552,7 @@ pub fn run(config: Config) -> Result<(), Box<dyn Error>> {
     if state.backend.outputs.is_empty() {
         return Err("no connected display".into());
     }
+    state.arrange_outputs();
     state.publish_outputs();
     // 화면을 꽂거나 빼거나, 화면이 권하는 모드가 바뀌면(VM 창 크기 변경 등) 커널이 알린다
     event_loop
@@ -948,6 +950,7 @@ impl BuntState {
         // 새로 꽂은 화면은 아직 그린 적이 없다
         self.queue_redraw_all();
         if changed || self.backend.outputs.len() != before {
+            self.arrange_outputs();
             self.refit_windows();
             self.publish_outputs();
         }
@@ -961,10 +964,38 @@ impl BuntState {
         if let Some((token, _)) = surface.redraw_timer {
             self.loop_handle.remove(token);
         }
-        for layer in layer_map_for_output(&surface.output).layers() {
+        // 메뉴 막대와 Dock은 남은 화면으로 옮긴다 (arrange_outputs가 주 디스플레이로 다시 옮긴다).
+        // 출력을 고른 레이어는 닫는다
+        let (moved, closed): (Vec<LayerSurface>, Vec<LayerSurface>) =
+            layer_map_for_output(&surface.output)
+                .layers()
+                .cloned()
+                .partition(follows_primary);
+        {
+            let mut map = layer_map_for_output(&surface.output);
+            for layer in moved.iter().chain(&closed) {
+                map.unmap_layer(layer);
+            }
+        }
+        for layer in &closed {
             layer.layer_surface().send_close();
         }
         self.space.unmap_output(&surface.output);
+        match self.space.outputs().next().cloned() {
+            Some(next) => {
+                let mut map = layer_map_for_output(&next);
+                for layer in &moved {
+                    if let Err(err) = map.map_layer(layer) {
+                        tracing::warn!("failed to move a layer surface: {err}");
+                    }
+                }
+            }
+            None => {
+                for layer in &moved {
+                    layer.layer_surface().send_close();
+                }
+            }
+        }
         self.display_handle
             .remove_global::<BuntState>(surface.global);
     }
@@ -1019,8 +1050,8 @@ impl BuntState {
         if let Some(mode) = output.current_mode() {
             surface.wallpaper = self.config.wallpaper_buffer(mode);
         }
-        // Space는 출력 위치만 기억하고 크기는 출력에서 읽는다. 다시 놓아 새 크기를 반영한다
-        self.space.map_output(&output, output.current_location());
+        // 크기가 바뀌면 화면들이 겹치거나 떨어진다. 다시 맞춰 놓는다 (Space도 새 크기를 읽는다)
+        self.arrange_outputs();
         layer_map_for_output(&output).arrange();
         self.refit_windows();
         self.send_scale_to_all();
@@ -1078,8 +1109,171 @@ impl BuntState {
         self.publish_outputs();
     }
 
+    /// 주 디스플레이: 고른 화면이 꽂혀 있으면 그것, 아니면 기기에 붙은 화면, 그것도 없으면 이름순 첫 화면
+    fn primary_output_name(&self) -> Option<String> {
+        let names: Vec<(String, bool)> = self
+            .backend
+            .outputs
+            .values()
+            .map(|surface| (surface.output.name(), surface.builtin))
+            .collect();
+        self.prefs
+            .primary_output
+            .clone()
+            .filter(|chosen| names.iter().any(|(name, _)| name == chosen))
+            .or_else(|| {
+                names
+                    .iter()
+                    .filter(|(_, builtin)| *builtin)
+                    .map(|(name, _)| name.clone())
+                    .min()
+            })
+            .or_else(|| names.iter().map(|(name, _)| name.clone()).min())
+    }
+
+    /// 화면들을 맞춘 자리에 놓는다 (layout.rs). 주 디스플레이를 Space의 첫 출력으로 놓는다: 메뉴 막대,
+    /// Dock, 쓸 수 있는 영역, 새 창은 첫 출력을 쓴다. 주 디스플레이를 따르는 레이어도 그리로 옮긴다
+    pub fn arrange_outputs(&mut self) {
+        let Some(primary) = self.primary_output_name() else {
+            return;
+        };
+        let mut outputs: Vec<Output> = self
+            .backend
+            .outputs
+            .values()
+            .map(|surface| surface.output.clone())
+            .collect();
+        outputs.sort_by_key(|output| (output.name() != primary, output.name()));
+        let items: Vec<layout::Item> = outputs
+            .iter()
+            .enumerate()
+            .map(|(index, output)| {
+                let size = logical_size(output);
+                layout::Item {
+                    name: output.name(),
+                    size: (size.w, size.h),
+                    desired: (index > 0)
+                        .then(|| {
+                            self.prefs
+                                .output(&output.name())
+                                .and_then(|prefs| prefs.position)
+                        })
+                        .flatten(),
+                }
+            })
+            .collect();
+        let placed = layout::arrange(&items);
+        for output in &outputs {
+            self.space.unmap_output(output);
+        }
+        for (output, (_, location)) in outputs.iter().zip(&placed) {
+            output.change_current_state(None, None, None, Some((*location).into()));
+            self.space.map_output(output, *location);
+        }
+        let primary_output = outputs[0].clone();
+        for output in &outputs[1..] {
+            let moved: Vec<LayerSurface> = layer_map_for_output(output)
+                .layers()
+                .filter(|layer| follows_primary(layer))
+                .cloned()
+                .collect();
+            if moved.is_empty() {
+                continue;
+            }
+            {
+                let mut map = layer_map_for_output(output);
+                for layer in &moved {
+                    map.unmap_layer(layer);
+                }
+            }
+            let mut map = layer_map_for_output(&primary_output);
+            for layer in &moved {
+                if let Err(err) = map.map_layer(layer) {
+                    tracing::warn!("failed to move a layer surface: {err}");
+                }
+            }
+        }
+        for output in &outputs {
+            layer_map_for_output(output).arrange();
+        }
+        tracing::info!("outputs arranged: {placed:?}, primary {primary}");
+    }
+
+    /// 지금 자리를 주 디스플레이의 왼쪽 위에서 잰 자리로 기억한다 (`primary`는 기준으로 삼을 화면)
+    fn remember_positions(&mut self, primary: &str) {
+        let locations: Vec<(String, Point<i32, Logical>)> = self
+            .space
+            .outputs()
+            .filter_map(|output| Some((output.name(), self.space.output_geometry(output)?.loc)))
+            .collect();
+        let Some(origin) = locations
+            .iter()
+            .find(|(name, _)| name == primary)
+            .map(|(_, loc)| *loc)
+        else {
+            return;
+        };
+        for (name, loc) in &locations {
+            if name != primary {
+                self.prefs.output_mut(name).position = Some((loc.x - origin.x, loc.y - origin.y));
+            }
+        }
+        self.prefs.save();
+    }
+
+    /// 시스템 설정의 화면 배치에서 옮긴 자리: 맞춰 놓고 기억한다
+    pub fn set_output_position(&mut self, name: &str, x: i32, y: i32) {
+        let Some(primary) = self.primary_output_name() else {
+            return;
+        };
+        let mut locations: Vec<(String, (i32, i32))> = self
+            .space
+            .outputs()
+            .filter_map(|output| {
+                let loc = self.space.output_geometry(output)?.loc;
+                Some((output.name(), (loc.x, loc.y)))
+            })
+            .collect();
+        for (output, loc) in locations.iter_mut() {
+            if output == name {
+                *loc = (x, y);
+            }
+        }
+        let Some(origin) = locations
+            .iter()
+            .find(|(output, _)| *output == primary)
+            .map(|(_, loc)| *loc)
+        else {
+            return;
+        };
+        for (output, loc) in &locations {
+            if *output != primary {
+                self.prefs.output_mut(output).position = Some((loc.0 - origin.0, loc.1 - origin.1));
+            }
+        }
+        self.arrange_outputs();
+        self.remember_positions(&primary);
+        self.refit_windows();
+        self.queue_redraw_all();
+        self.publish_outputs();
+    }
+
+    /// 시스템 설정이 고른 주 디스플레이. 화면 배치는 그대로 두고 기준만 바꾼다
+    pub fn set_primary_output(&mut self, name: &str) {
+        if self.primary_output_name().as_deref() == Some(name) {
+            return;
+        }
+        self.prefs.primary_output = Some(name.to_owned());
+        self.remember_positions(name);
+        self.arrange_outputs();
+        self.refit_windows();
+        self.queue_redraw_all();
+        self.publish_outputs();
+    }
+
     /// 시스템 설정이 읽는 출력 목록을 새로 적고 바뀌었다고 알린다
     pub fn publish_outputs(&self) {
+        let primary = self.primary_output_name();
         let mut outputs: Vec<OutputInfo> = self
             .backend
             .outputs
@@ -1090,6 +1284,10 @@ impl BuntState {
                 let scale = surface.output.current_scale().fractional_scale();
                 let scales = scales_for(mode.size.w, mode.size.h);
                 let preferred_scale = nearest_scale(&scales, surface.preferred_scale);
+                let geo = self
+                    .space
+                    .output_geometry(&surface.output)
+                    .unwrap_or_default();
                 OutputInfo {
                     name: surface.output.name(),
                     description: surface.description.clone(),
@@ -1103,6 +1301,11 @@ impl BuntState {
                     preferred_scale,
                     physical_width: size.w,
                     physical_height: size.h,
+                    x: geo.loc.x,
+                    y: geo.loc.y,
+                    logical_width: geo.size.w,
+                    logical_height: geo.size.h,
+                    primary: primary.as_deref() == Some(surface.output.name().as_str()),
                 }
             })
             .collect();
@@ -1993,6 +2196,19 @@ fn recommended_scale(pixels: Size<i32, Physical>, millimeters: (i32, i32), built
     let ppi = f64::from(pixels.w) * 25.4 / f64::from(width_mm);
     let target = if builtin { BUILTIN_PPI } else { EXTERNAL_PPI };
     nearest_scale(&scales_for(pixels.w, pixels.h), ppi / target)
+}
+
+/// 출력이 Space에서 차지하는 논리 크기 (모드를 돌리고 배율로 나눈다)
+fn logical_size(output: &Output) -> Size<i32, Logical> {
+    let Some(mode) = output.current_mode() else {
+        return Size::from((0, 0));
+    };
+    output
+        .current_transform()
+        .transform_size(mode.size)
+        .to_f64()
+        .to_logical(output.current_scale().fractional_scale())
+        .to_i32_round()
 }
 
 fn output_scale(scale: f64) -> OutputScale {
