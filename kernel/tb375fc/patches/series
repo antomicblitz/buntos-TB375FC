@@ -363,3 +363,4 @@
 0261-soc-mediatek-add-the-DisplayPort-path-of-MT6897.patch
 0262-drm-mediatek-add-the-DisplayPort-path-of-MT6897.patch
 0263-drm-mediatek-mtk_dp-add-MT6897-behind-a-USB-C-port.patch
+0264-drm-mediatek-write-the-layers-of-one-pipe-at-commit-time-too.patch
