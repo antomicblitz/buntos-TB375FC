@@ -1,6 +1,6 @@
 # Lenovo TB375FC 하드웨어 실측 (Phase 0)
 
-- 상태: 진행 중. 펌웨어에서 읽은 것, TB375FC 중국판과 글로벌판이 같은 하드웨어인지 견준 것, 사용자의 기기(ZUXOS 1.5.10.044)에서 ADB로 읽은 것(7절)까지 적었다(2026-11-01). root가 필요한 항목과 12.1절 EL2 판정이 남았다
+- 상태: 진행 중. 펌웨어에서 읽은 것, TB375FC 중국판과 글로벌판이 같은 하드웨어인지 견준 것, 사용자의 기기(ZUXOS 1.5.10.044)에서 ADB로 읽은 것(7절)까지 적었다(2026-11-01). 글로벌판 실기기의 잠금 상태는 외부 시험자의 보고를 6절에 옮겼다(2026-12-08). root가 필요한 항목과 12.1절 EL2 판정이 남았다
 - 대상: Lenovo Xiaoxin Pad Pro 12.7 (2025, TB375FC). 글로벌판은 Lenovo Idea Tab Pro(TB373FU)이고, Moto Pad 60 Pro(XT2571-1)도 같은 기기로 알려져 있다
 
 ## 1. 출처와 방법
@@ -113,6 +113,20 @@ TB375FC 중국판 순정 펌웨어 `TB375FC_CN_OPEN_USER_M1.491_U_ZUI_16.0.20.09
 - 둘이 판이 달라서, 차이 가운데 일부(FEM 조합 셋, TCPC의 `tcpc,en-fod`, GPU 노드의 `gpueb_mbox`)는 지역이 아니라 새 빌드에서 더해진 것일 수 있다.
 - FEM 조합 차이는 생산 시기에 따라 Wi-Fi 앞단 부품이 달라질 수 있다는 뜻이다. BSP에는 가장 새 펌웨어의 조합 표를 따른다.
 - Moto Pad 60 Pro(XT2571-1)는 견주지 않았다.
+
+### 글로벌판 실기기 (외부 시험자, 2026-12-08)
+
+TB373FU를 가진 외부 시험자가 [이슈 #13](https://github.com/blackmallangcow/buntos-TB375FC/issues/13)에 올린 화면 사진과 명령 출력을 옮겼다. 우리가 잰 값이 아니고, 일련번호는 적지 않는다.
+
+| 항목 | 값 |
+|---|---|
+| 기기 | TB373FU, RAM 12GB, 저장장치 256GB, MediaTek Dimensity 8300 |
+| 판 | ZUI 17.5.10.107 Stable, Android 16. 시스템 업데이트에 새 판이 떠 있었다 |
+| 잠금 | 개발자 옵션의 OEM 잠금 해제를 켠 뒤에도 `unlocked: no`, `secure: yes` |
+| `flashing unlock`, `flashing unlock_critical` | `Unrecognized command flashing unlock`, `Unrecognized command flashing unlock_critical`로 거부됐다. 이때 LK였는지 fastbootd였는지는 확인하지 않았다. 우리 중국판 순정 LK는 `flashing unlock`에 `Please usr fastboot oem unlock`으로 답했고(7절), 모르는 명령에는 `unknown command`로 답한다 |
+| `oem unlock-go` | LK에서(`is-userspace: no`) `ERROR: Sn Image Auth fail`로 거부됐다. 우리 중국판 순정 LK의 `oem unlock`과 같은 오류다 |
+
+**판단.** 글로벌판 17.5.10.107의 순정 LK도 서명된 언락 이미지(sn.img)를 요구한다. 커뮤니티 위키에는 일부 ROW 펌웨어가 sn.img 없이 언락된다는 말이 있으나 이 판은 아니다. 시험자는 레노버 공식 경로(zui.com/iunlock에서 sn.img를 받아 `fastboot flash unlock sn.img` 뒤 `fastboot oem unlock-go`)로 2026-12-12에 시험하겠다고 했다.
 
 ## 7. 실기기 측정 (ADB, 2026-11-01)
 

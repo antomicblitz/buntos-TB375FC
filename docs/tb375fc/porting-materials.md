@@ -113,8 +113,9 @@
 | mtkclient | MT6897은 hwcode `0x1203`, DA 방식 XML(V6)이다. BROM 익스플로잇 값(blacklist, send_ptr, cmd_handler 등)과 payload가 모두 주석이다. 토론 #113의 채택된 답(2026-03-14): V6라 서명된 DA가 있어야 하고, 그래도 Carbonara나 Heapbait에 취약해야 한다 | ✔ 소스, ✔ 토론 |
 | SP Flash Tool | 원글 작성자가 TB373FU 펌웨어의 DA·preloader·auth로 이 기기용 scatter와 readback 설정을 만들었다. SP Flash Tool로 개발용 ROM을 굽거나 백업을 되돌린 보고가 여럿이다. 중국판 백업을 되돌린 뒤 OTA가 되고 다시 잠글 수 있었다는 보고도 있다. 128GB 기기에 256GB 기기의 덤프를 구우면 실패한다 | ✔ 원문(브라우저), 포럼 보고 |
 | ZUXOS(Android 16) | ZUXOS 1.5.10.x에서 바로 언락한 보고는 없다. 1.5.10.103 기기를 SP Flash Tool로 16.0.20.091까지 내린 뒤 언락한 보고가 있다(2026-09). Android 16 판에서 다른 판의 이미지를 구우면 "Red State"로 부팅하지 못한다는 보고가 여럿이다(롬 바꾸기 글타래 27~29쪽, 일부는 AI로 쓴 글). 1.5.10.044를 말한 글은 찾지 못했다 | ✔ 원문(브라우저), 포럼 보고 |
-| 레노버 언락 파일 | 레노버가 발급한 sn.img와 개인이 만든 sn.img 웹 도구가 이 기기에서 인증에 실패했다는 보고가 둘 있다(2025-09, 2025-12) | ✔ 원문(브라우저), 포럼 보고 |
+| 레노버 언락 파일 | 레노버가 발급한 sn.img와 개인이 만든 sn.img 웹 도구가 이 기기에서 인증에 실패했다는 보고가 둘 있다(2025-09, 2025-12). 요청은 zui.com/iunlock에서 일련번호로 하고, 받은 파일을 `fastboot flash unlock sn.img`로 구운 뒤 `fastboot oem unlock-go`를 실행한다(Nura Wiki, 커뮤니티 위키, 2026-12-08 브라우저로 읽음) | ✔ 원문(브라우저), 포럼 보고, ○ 커뮤니티 위키 |
 | 순정 LK 언락 시도 | 사용자 기기, 16.0.20.091, OEM 잠금 해제 켬(2026-11-03). `flashing unlock`은 `oem unlock`을 쓰라며 거부했고, `oem unlock`은 `ERROR: Sn Image Auth fail`로 거부됐다. 순정 LK에는 `unlock_critical` 문자열이 없다 | ✔ 실측 |
+| 글로벌판 순정 LK 언락 시도 | 외부 시험자의 TB373FU, ZUI 17.5.10.107(Android 16), OEM 잠금 해제 켬(2026-12-08, [이슈 #13](https://github.com/blackmallangcow/buntos-TB375FC/issues/13)). LK에서 `oem unlock-go`가 `ERROR: Sn Image Auth fail`로 거부됐다. 이 판도 서명된 sn.img가 있어야 한다. 값은 [실측 보고서](../hw/lenovo-tb375fc.md) 6절 | ✔ 외부 시험자 실측 |
 | 개발용 LK 검사 | XDA 원글의 `lk_a`, 16MiB, MD5 일치(2026-11-03). 구역 다섯의 `cert1`이 16.0.20.091 순정 LK와 바이트까지 같고, `cert2` 서명이 그 안의 키로 검증되며, 구역 내용과 머리글의 SHA-256이 `cert2` 값과 맞는다. 곧 순정 LK와 같은 키로 서명했고 그 뒤 고치지 않았다. 빌드는 `19ce4236_202411042159`(`userdebug`, 서명 2024-11-05)이고, 순정의 `flashing unlock` 거부 문구가 없다. 안전을 보장하지는 않는다(키 유출을 배제할 수 없고 코드는 문자열만 보았다) | ✔ 서명 검증, 문자열 |
 | 사용자 기기 언락 | ZUXOS 1.5.10.044에서 16.0.20.091로 내린 128GB 기기(2026-11-03). `lk_a`를 `_a`에만 굽고, 시스템을 한 번 부팅한 뒤 `flashing unlock_critical`을 승인해 언락했고, 순정 LK로 되돌렸다 | ✔ 실측 |
 | 레노버 공식 복구 | Rescue and Smart Assistant(Lenovo Software Fix)가 있다. 이 기기의 ROM을 그 앱으로 받았다는 보고가 있다. 일련번호·레노버 서버에 묶이는지는 확인하지 못했다 | ○ 포럼 보고 |
@@ -158,5 +159,7 @@
   - TrebleDroid 위키: https://github.com/TrebleDroid/treble_experimentations/wiki/Lenovo-Idea-Tab-Pro---Lenovo-Xiaoxin-Pad-Pro-2025---Motorola-Moto-Pad-60-Pro
   - XDA 비공식 언락 글타래(포럼, 2025-02~2026-10): https://xdaforums.com/t/unofficial-unlocking-lenovo-xiaoxin-pad-pro-2025-tb375fc.4717695/
   - XDA 롬 바꾸기 글타래(포럼, 2025-02~2026-10, SP Flash Tool 사용법과 Android 16 판의 보고): https://xdaforums.com/t/flashing-cn-global-rom-for-tb375fc-tb373fu-moto-pad-60-pro.4720245/
+  - Nura Wiki의 Lenovo ZUI 언락(커뮤니티 위키, 레노버 공식 sn.img 요청 차례): https://wiki.nura.eco/wiki/Unlocking_Bootloaders/Lenovo_ZUI
+  - 글로벌판 실기기 시험(외부 시험자, 2026-12-08): https://github.com/blackmallangcow/buntos-TB375FC/issues/13
   - mtkclient: https://github.com/bkerler/mtkclient/blob/main/mtkclient/config/brom_config.py , https://github.com/bkerler/mtkclient/discussions/113
   - AOSP: https://source.android.com/docs/core/architecture/partitions/vendor-boot-partitions , https://android.googlesource.com/platform/system/core/+/refs/heads/main/fastboot/README.md
